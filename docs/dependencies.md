@@ -27,4 +27,4 @@ Python versions and wheel targets come from [uv.lock](../uv.lock), except the ed
 
 These are compressed downloads from the lock, not installed sizes. Native wheels carry additional notices. Removing these packages independently would violate the locked dependency graph.
 
-The previous npm lock resolved 14 packages including JSZip and yaml. The corresponding browser files matched the vendored copies byte for byte. The repository still tracks 398 files under `node_modules` (about 3.4 MiB locally). Avoid `npm ci` in a working checkout because it can remove those tracked files. Check the dependency-free test path in a clean directory containing `package.json`, `src` and `tests` without `node_modules`.
+The previous npm lock resolved 14 packages including JSZip and yaml. The corresponding browser files matched the vendored copies byte for byte. The repository no longer tracks `node_modules`, `build`, `dist` or `*.egg-info`; they are ignored. Check the dependency-free test path in a clean directory containing `package.json`, `src` and `tests` without `node_modules`.
