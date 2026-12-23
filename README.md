@@ -257,5 +257,5 @@ no-overwrite handling to `lx_dtypes.packages`. The Python environment must conta
 the `lx-dtypes` build exposing `import_package` and `export_package`; `uv`
 installs resolve the published `lx-dtypes>=0.9.4` dependency.
 For local integration work, explicitly install the sibling `../lx-data-models`
-checkout. Deployment builds must install the matching core release; the older
+checkout. Deployment builds must install the matching core release; the
 editor submodule is not used for package validation.
