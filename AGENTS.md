@@ -63,7 +63,7 @@ uv run lx-terminology-editor-package export /srv/terminology/custom-package/conf
 Both operations delegate archive safety, dependency closure, validation, and
 no-overwrite handling to `lx_dtypes.packages`. The Python environment must contain
 the `lx-dtypes` build exposing `import_package` and `export_package`; `uv`
-installs resolve the published `lx-dtypes>=0.9.0` dependency.
+installs resolve the published `lx-dtypes>=0.9.4` dependency.
 For local integration work, explicitly install the sibling `../lx-data-models`
 checkout. Deployment builds must install the matching core release; the older
 editor submodule is not used for package validation.
