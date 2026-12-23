@@ -123,3 +123,26 @@ test("root-data bundle is rejected instead of opening as an empty editable bundl
     /Datensätze direkt im Root-Modul.*nicht verlustfrei bearbeiten/,
   );
 });
+
+test("report validators and generated sections survive export and import without mutating the draft", async () => {
+  const draft = createDefaultState();
+  draft.bundle.package_kind = "report_templates";
+  draft.bundle.modules.push("lx_report_template_sections", "lx_report_templates");
+  const validators = { findings_validators: ["check"], unit_validators: ["measure"] };
+  draft.records.lx_report_templates.push({
+    _documentId: draft.documents.lx_report_templates[0].id,
+    name: "Prüfung", report_findings: ["colon_polyp"], ...validators,
+  });
+  const before = structuredClone(draft);
+  const files = buildFileObjects(draft);
+  const [report] = files["lx_report_templates/data/custom.yaml"];
+  assert.deepEqual(report.validators, validators);
+  assert.deepEqual(report.report_sections, ["Prufung_befunde"]);
+  const zip = new JSZip();
+  for (const [path, content] of Object.entries(buildSerializedFileMap(draft, files))) zip.file(path, content);
+  const restored = await importBundleZip(await zip.generateAsync({ type: "nodebuffer" }));
+  const [entry] = restored.records.lx_report_templates;
+  assert.deepEqual(entry.report_findings, ["colon_polyp"]);
+  for (const [key, values] of Object.entries(validators)) assert.deepEqual(entry[key], values);
+  assert.deepEqual(draft, before);
+});

@@ -1,15 +1,6 @@
 import { collectDependencies, collectDependents, getModuleDefinition, getModuleKeys } from "./models/module-definitions.js";
 import { createDefaultDocument, createDefaultState, createEmptyRecord, createEmptyState } from "./models/state-factory.js";
-import {
-  normalizeDocumentName,
-  normalizeState,
-  parseJsonList,
-  parseJsonObject,
-  parseNumber,
-  splitList,
-} from "./models/validator.js";
-
-const OBJECT_FIELD_TYPES = new Set(["json", "validator-rule", "numeric-distribution-params", "selection-default-options"]);
+import { normalizeDocumentName, normalizeState } from "./models/validator.js";
 
 function cloneState(value) {
   return JSON.parse(JSON.stringify(value));
@@ -19,20 +10,8 @@ function buildDefaultConditionQuery(draft, record) {
   const classification = record.classification || draft.records.lx_classifications?.[0]?.name || "classification";
   return {
     condition: {
-      any: [
-        {
-          classification,
-          comparator: "eq",
-          value: true,
-        },
-      ],
-      then_requires: [
-        {
-          kind: "classification",
-          name: classification,
-          required: true,
-        },
-      ],
+      any: [{ classification, comparator: "eq", value: true }],
+      then_requires: [{ kind: "classification", name: classification, required: true }],
     },
   };
 }
@@ -52,6 +31,16 @@ export function createStore(initialState = createDefaultState()) {
     if (options.emit !== false) {
       emit();
     }
+  }
+
+  function insertRecord(moduleKey, documentId, initialValues = {}) {
+    mutate((draft) => {
+      draft.records[moduleKey].push({
+        ...createEmptyRecord(getModuleDefinition(moduleKey)),
+        ...cloneState(initialValues),
+        _documentId: documentId || draft.documents?.[moduleKey]?.[0]?.id || null,
+      });
+    });
   }
 
   return {
@@ -153,24 +142,10 @@ export function createStore(initialState = createDefaultState()) {
     },
 
     addRecord(moduleKey, documentId) {
-      mutate((draft) => {
-        const record = createEmptyRecord(getModuleDefinition(moduleKey));
-        record._documentId = documentId || draft.documents?.[moduleKey]?.[0]?.id || null;
-        draft.records[moduleKey].push(record);
-      });
+      insertRecord(moduleKey, documentId);
     },
 
-    addRecordWithValues(moduleKey, documentId, initialValues = {}) {
-      mutate((draft) => {
-        const moduleDefinition = getModuleDefinition(moduleKey);
-        const record = {
-          ...createEmptyRecord(moduleDefinition),
-          ...cloneState(initialValues),
-        };
-        record._documentId = documentId || draft.documents?.[moduleKey]?.[0]?.id || null;
-        draft.records[moduleKey].push(record);
-      });
-    },
+    addRecordWithValues: insertRecord,
 
     duplicateRecord(moduleKey, recordIndex) {
       mutate((draft) => {
@@ -190,40 +165,12 @@ export function createStore(initialState = createDefaultState()) {
 
     updateRecordField(moduleKey, recordIndex, fieldKey, value, options = {}) {
       mutate((draft) => {
-        const moduleDefinition = getModuleDefinition(moduleKey);
-        const fieldDefinition = moduleDefinition.fields.find((field) => field.key === fieldKey);
-        if (!fieldDefinition || !draft.records[moduleKey][recordIndex]) {
-          return;
-        }
+        const record = draft.records[moduleKey][recordIndex];
+        if (!record || !getModuleDefinition(moduleKey).fields.some((field) => field.key === fieldKey)) return;
 
-        if (fieldDefinition.type === "tags" || fieldDefinition.type === "reference-tags") {
-          draft.records[moduleKey][recordIndex][fieldKey] = Array.isArray(value) ? value : splitList(value);
-          return;
-        }
-
-        if (fieldDefinition.type === "number") {
-          draft.records[moduleKey][recordIndex][fieldKey] = parseNumber(value);
-          return;
-        }
-
-        if (fieldDefinition.type === "boolean") {
-          draft.records[moduleKey][recordIndex][fieldKey] = value === true || value === "true";
-          return;
-        }
-
-        if (OBJECT_FIELD_TYPES.has(fieldDefinition.type)) {
-          draft.records[moduleKey][recordIndex][fieldKey] = parseJsonObject(value);
-          return;
-        }
-
-        if (fieldDefinition.type === "json-list") {
-          draft.records[moduleKey][recordIndex][fieldKey] = parseJsonList(value);
-          return;
-        }
-
-        draft.records[moduleKey][recordIndex][fieldKey] = value;
+        // mutate() normalizes all field types together before notifying listeners.
+        record[fieldKey] = value;
         if (fieldKey === "operator") {
-          const record = draft.records[moduleKey][recordIndex];
           if (value !== "condition" && record.query) {
             record.query = {};
           } else if (value === "condition" && !record.query?.condition) {

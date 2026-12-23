@@ -1,9 +1,9 @@
 import { MODULE_DEFINITIONS, MODULE_MAP, normalizeSelectedModules } from "./module-definitions.js";
 import { normalizePackageKind, packageKindIssues } from "./package-kinds.js";
-import { createDefaultDocument, createDefaultState, createEmptyRecord } from "./state-factory.js";
+import { createDefaultDocument, createDefaultState, OBJECT_FIELD_TYPES } from "./state-factory.js";
 
 export const RECORD_PASSTHROUGH_KEY = "_passthrough";
-const SELECT_OPTION_LABELS = {
+export const SELECT_OPTION_LABELS = {
   boolean: "Ja/Nein",
   condition: "Bedingung",
   exists: "muss vorhanden sein",
@@ -22,34 +22,25 @@ const SELECT_OPTION_LABELS = {
   uniform: "Gleichverteilung",
   unknown: "nicht festgelegt",
 };
-const OBJECT_FIELD_TYPES = new Set(["json", "validator-rule", "numeric-distribution-params", "selection-default-options"]);
+
+export function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 function clonePlainObject(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isObject(value)) {
     return null;
   }
   return JSON.parse(JSON.stringify(value));
 }
 
-function normalizeOpaqueFiles(candidateFiles) {
-  if (!candidateFiles || typeof candidateFiles !== "object" || Array.isArray(candidateFiles)) {
-    return {};
-  }
-
-  return Object.fromEntries(
-    Object.entries(candidateFiles).flatMap(([path, content]) => {
-      if (typeof content === "string") {
-        return [[path, content]];
-      }
-      if (
-        Array.isArray(content) &&
-        content.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
-      ) {
-        return [[path, [...content]]];
-      }
-      return [];
-    }),
-  );
+function normalizeOpaqueFiles(files) {
+  if (!isObject(files)) return {};
+  const isByte = (n) => Number.isInteger(n) && n >= 0 && n <= 255;
+  return Object.fromEntries(Object.entries(files).flatMap(([path, value]) => {
+    if (typeof value === "string") return [[path, value]];
+    return Array.isArray(value) && value.every(isByte) ? [[path, [...value]]] : [];
+  }));
 }
 
 function formatSelectOptions(options) {
@@ -67,15 +58,9 @@ export function pruneEmpty(value) {
     const result = {};
     Object.entries(value).forEach(([key, entry]) => {
       const cleaned = pruneEmpty(entry);
-      if (cleaned === undefined || cleaned === null || cleaned === "") {
-        return;
-      }
-      if (Array.isArray(cleaned) && !cleaned.length) {
-        return;
-      }
-      if (typeof cleaned === "object" && !Array.isArray(cleaned) && !Object.keys(cleaned).length) {
-        return;
-      }
+      if (cleaned == null || cleaned === "") return;
+      if (Array.isArray(cleaned) && !cleaned.length) return;
+      if (isObject(cleaned) && !Object.keys(cleaned).length) return;
       result[key] = cleaned;
     });
     return result;
@@ -100,117 +85,66 @@ export function parseNumber(value) {
   return Number.isFinite(parsed) ? parsed : "";
 }
 
-export function parseJsonObject(value) {
-  if (value === "" || value === null || value === undefined) {
-    return {};
-  }
-
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value;
-  }
-
+function parseJson(value, accepts, fallback) {
+  if (accepts(value)) return value;
+  if (value == null || value === "") return fallback;
   try {
     const parsed = JSON.parse(String(value));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    return accepts(parsed) ? parsed : fallback;
   } catch (_error) {
-    return {};
+    return fallback;
   }
+}
+
+export function parseJsonObject(value) {
+  return parseJson(value, isObject, {});
 }
 
 export function parseJsonList(value) {
-  if (value === "" || value === null || value === undefined) {
-    return [];
-  }
-
-  if (Array.isArray(value)) {
-    return value;
-  }
-
-  try {
-    const parsed = JSON.parse(String(value));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (_error) {
-    return [];
-  }
+  return parseJson(value, Array.isArray, []);
 }
 
-export function normalizeBundle(candidateBundle = {}) {
-  const fallbackBundle = createDefaultState().bundle;
+export function bundleTextFields(source, defaults = {}) {
+  const keys = ["name", "description", "version", "author", "medical_field"];
+  return Object.fromEntries(keys.map((key) => [key, typeof source[key] === "string" ? source[key] : defaults[key] ?? ""]));
+}
+
+export function normalizeBundle(bundle = {}) {
+  const fallback = createDefaultState().bundle;
+  if (typeof bundle.medicalField === "string") fallback.medical_field = bundle.medicalField;
   return {
-    name: typeof candidateBundle.name === "string" ? candidateBundle.name : fallbackBundle.name,
-    description:
-      typeof candidateBundle.description === "string" ? candidateBundle.description : fallbackBundle.description,
-    version: typeof candidateBundle.version === "string" ? candidateBundle.version : fallbackBundle.version,
-    author: typeof candidateBundle.author === "string" ? candidateBundle.author : fallbackBundle.author,
-    medical_field:
-      typeof candidateBundle.medical_field === "string"
-        ? candidateBundle.medical_field
-        : typeof candidateBundle.medicalField === "string"
-          ? candidateBundle.medicalField
-          : fallbackBundle.medical_field,
+    ...bundleTextFields(bundle, fallback),
     // Never fall back to the default kind: drafts without a kind stay unclassified.
-    package_kind: normalizePackageKind(candidateBundle.package_kind),
-    modules: normalizeSelectedModules(
-      Array.isArray(candidateBundle.modules) ? candidateBundle.modules : fallbackBundle.modules,
-    ),
+    package_kind: normalizePackageKind(bundle.package_kind),
+    modules: normalizeSelectedModules(Array.isArray(bundle.modules) ? bundle.modules : fallback.modules),
   };
 }
 
+function normalizeField({ type, options }, value) {
+  if (type === "tags" || type === "reference-tags") {
+    return Array.isArray(value) ? value.filter(Boolean) : splitList(value);
+  }
+  if (type === "number") return parseNumber(value);
+  if (type === "boolean") return value === true || value === "true";
+  if (OBJECT_FIELD_TYPES.has(type)) return parseJsonObject(value);
+  if (type === "json-list") return parseJsonList(value);
+  if (type === "select") return options.includes(value) ? value : options[0];
+  return typeof value === "string" ? value : "";
+}
+
 export function normalizeRecord(moduleDefinition, candidateRecord = {}) {
-  const record = createEmptyRecord(moduleDefinition);
-  const knownFieldKeys = new Set(moduleDefinition.fields.map((fieldDefinition) => fieldDefinition.key));
-
-  moduleDefinition.fields.forEach((fieldDefinition) => {
-    const value = candidateRecord[fieldDefinition.key];
-    if (fieldDefinition.type === "tags" || fieldDefinition.type === "reference-tags") {
-      record[fieldDefinition.key] = Array.isArray(value) ? value.filter(Boolean) : splitList(value);
-      return;
-    }
-
-    if (fieldDefinition.type === "number") {
-      record[fieldDefinition.key] = parseNumber(value);
-      return;
-    }
-
-    if (fieldDefinition.type === "boolean") {
-      record[fieldDefinition.key] = value === true || value === "true";
-      return;
-    }
-
-    if (OBJECT_FIELD_TYPES.has(fieldDefinition.type)) {
-      record[fieldDefinition.key] = parseJsonObject(value);
-      return;
-    }
-
-    if (fieldDefinition.type === "json-list") {
-      record[fieldDefinition.key] = parseJsonList(value);
-      return;
-    }
-
-    if (fieldDefinition.type === "select") {
-      record[fieldDefinition.key] = fieldDefinition.options.includes(value) ? value : fieldDefinition.options[0];
-      return;
-    }
-
-    record[fieldDefinition.key] = typeof value === "string" ? value : "";
-  });
+  const record = Object.fromEntries(moduleDefinition.fields.map((field) =>
+    [field.key, normalizeField(field, candidateRecord[field.key])],
+  ));
 
   const passthrough = {};
-  Object.entries(candidateRecord).forEach(([key, value]) => {
-    if (knownFieldKeys.has(key) || key === "model" || key === "_documentId" || key === RECORD_PASSTHROUGH_KEY) {
-      return;
-    }
+  for (const [key, value] of Object.entries(candidateRecord)) {
+    if (Object.hasOwn(record, key) || key === "model" || key === "_documentId" || key === RECORD_PASSTHROUGH_KEY) continue;
     passthrough[key] = value;
-  });
-
-  if (candidateRecord[RECORD_PASSTHROUGH_KEY] && typeof candidateRecord[RECORD_PASSTHROUGH_KEY] === "object") {
-    Object.assign(passthrough, candidateRecord[RECORD_PASSTHROUGH_KEY]);
   }
-
-  if (Object.keys(passthrough).length) {
-    record[RECORD_PASSTHROUGH_KEY] = passthrough;
-  }
-
+  const extra = candidateRecord[RECORD_PASSTHROUGH_KEY];
+  if (extra && typeof extra === "object") Object.assign(passthrough, extra);
+  if (Object.keys(passthrough).length) record[RECORD_PASSTHROUGH_KEY] = passthrough;
   return record;
 }
 
@@ -248,11 +182,7 @@ export function normalizeState(candidateState = {}) {
     records: {},
   };
 
-  if (
-    candidateState.sourceModuleConfigs &&
-    typeof candidateState.sourceModuleConfigs === "object" &&
-    !Array.isArray(candidateState.sourceModuleConfigs)
-  ) {
+  if (isObject(candidateState.sourceModuleConfigs)) {
     Object.entries(candidateState.sourceModuleConfigs).forEach(([moduleKey, config]) => {
       const clonedConfig = clonePlainObject(config);
       if (MODULE_MAP[moduleKey] && clonedConfig) {
@@ -261,26 +191,23 @@ export function normalizeState(candidateState = {}) {
     });
   }
 
-  MODULE_DEFINITIONS.forEach((moduleDefinition) => {
-    const candidateDocuments = candidateState.documents?.[moduleDefinition.key];
-    normalizedState.documents[moduleDefinition.key] = Array.isArray(candidateDocuments) && candidateDocuments.length
-      ? candidateDocuments.map((document, index) => normalizeDocument(moduleDefinition.key, document, index))
-      : fallbackState.documents[moduleDefinition.key];
+  for (const module of MODULE_DEFINITIONS) {
+    const key = module.key;
+    const documents = candidateState.documents?.[key];
+    const valid = Array.isArray(documents) && documents.length
+      ? documents.map((document, index) => normalizeDocument(key, document, index))
+      : fallbackState.documents[key];
+    normalizedState.documents[key] = valid;
 
-    const validDocumentIds = new Set(normalizedState.documents[moduleDefinition.key].map((document) => document.id));
-    const defaultDocumentId = normalizedState.documents[moduleDefinition.key][0].id;
-    const candidateRecords = candidateState.records?.[moduleDefinition.key];
-    normalizedState.records[moduleDefinition.key] = Array.isArray(candidateRecords)
-      ? candidateRecords.map((record) => {
-          const normalizedRecord = normalizeRecord(moduleDefinition, record);
-          normalizedRecord._documentId =
-            typeof record?._documentId === "string" && validDocumentIds.has(record._documentId)
-              ? record._documentId
-              : defaultDocumentId;
-          return normalizedRecord;
-        })
-      : fallbackState.records[moduleDefinition.key];
-  });
+    const ids = new Set(valid.map(({ id }) => id));
+    const records = candidateState.records?.[key];
+    normalizedState.records[key] = Array.isArray(records)
+      ? records.map((record) => ({
+          ...normalizeRecord(module, record),
+          _documentId: ids.has(record?._documentId) ? record._documentId : valid[0].id,
+        }))
+      : fallbackState.records[key];
+  }
 
   return normalizedState;
 }
@@ -288,35 +215,24 @@ export function normalizeState(candidateState = {}) {
 export function validateRecord(moduleDefinition, record) {
   const errors = [];
 
-  moduleDefinition.fields.forEach((fieldDefinition) => {
-    const value = record[fieldDefinition.key];
-
-    if (fieldDefinition.required) {
-      const isListField = fieldDefinition.type === "tags" || fieldDefinition.type === "reference-tags";
-      const isEmptyArray = isListField && (!Array.isArray(value) || !value.length);
-      const isEmptyString = !isListField && !String(value || "").trim();
-      if (isEmptyArray || isEmptyString) {
-        errors.push(`${fieldDefinition.label} ist erforderlich.`);
-      }
+  for (const { key, label, type, required, options } of moduleDefinition.fields) {
+    const value = record[key];
+    if (required) {
+      const list = type === "tags" || type === "reference-tags";
+      const missing = list ? !Array.isArray(value) || !value.length : !String(value || "").trim();
+      if (missing) errors.push(`${label} ist erforderlich.`);
     }
-
-    if (fieldDefinition.type === "select" && value && !fieldDefinition.options.includes(value)) {
-      errors.push(`${fieldDefinition.label} muss einer der folgenden Werte sein: ${formatSelectOptions(fieldDefinition.options)}.`);
+    if (type === "select" && value && !options.includes(value)) {
+      errors.push(`${label} muss einer der folgenden Werte sein: ${formatSelectOptions(options)}.`);
     }
-
-    if (
-      OBJECT_FIELD_TYPES.has(fieldDefinition.type) &&
-      value &&
-      (typeof value !== "object" || Array.isArray(value))
-    ) {
-      const objectLabel = fieldDefinition.type === "json" ? "JSON-Objekt" : "eine strukturierte Eingabe";
-      errors.push(`${fieldDefinition.label} muss ${objectLabel} sein.`);
+    if (OBJECT_FIELD_TYPES.has(type) && value && !isObject(value)) {
+      const objectLabel = type === "json" ? "JSON-Objekt" : "eine strukturierte Eingabe";
+      errors.push(`${label} muss ${objectLabel} sein.`);
     }
-
-    if (fieldDefinition.type === "json-list" && value && !Array.isArray(value)) {
-      errors.push(`${fieldDefinition.label} muss eine JSON-Liste sein.`);
+    if (type === "json-list" && value && !Array.isArray(value)) {
+      errors.push(`${label} muss eine JSON-Liste sein.`);
     }
-  });
+  }
 
   return errors;
 }
@@ -328,22 +244,12 @@ export function validateBundle(state) {
   const moduleErrors = {};
   let totalErrors = 0;
 
-  if (!normalizedState.bundle.name.trim()) {
-    const message = "Paketname ist erforderlich.";
-    bundleErrors.push(message);
-    bundleFieldErrors.name = [message];
-  }
-
-  if (!normalizedState.bundle.version.trim()) {
-    const message = "Version ist erforderlich.";
-    bundleErrors.push(message);
-    bundleFieldErrors.version = [message];
-  }
-
-  if (!normalizedState.bundle.medical_field.trim()) {
-    const message = "Fachbereich ist erforderlich.";
-    bundleErrors.push(message);
-    bundleFieldErrors.medical_field = [message];
+  for (const [field, label] of [["name", "Paketname"], ["version", "Version"], ["medical_field", "Fachbereich"]]) {
+    if (!normalizedState.bundle[field].trim()) {
+      const message = `${label} ist erforderlich.`;
+      bundleErrors.push(message);
+      bundleFieldErrors[field] = [message];
+    }
   }
 
   const kindIssues = packageKindIssues(normalizedState.bundle);

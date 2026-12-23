@@ -1,18 +1,11 @@
 import { stringify } from "../vendor/yaml/index.js";
-import { MODULE_MAP } from "./module-definitions.js";
+import { MODULE_MAP, REPORT_TEMPLATE_VALIDATOR_FIELDS } from "./module-definitions.js";
 import { PACKAGE_MANIFEST_PATH, assertPackageKindReady, isModuleAllowedForKind, buildPackageManifest, isPackageKind, serializePackageManifest } from "./package-kinds.js";
-import { RECORD_PASSTHROUGH_KEY, pruneEmpty } from "./validator.js";
+import { RECORD_PASSTHROUGH_KEY, isObject, pruneEmpty } from "./validator.js";
 import { stringifyYaml } from "../utils/yaml-helper.js";
 
 const REPORT_TEMPLATE_MODULE_KEY = "lx_report_templates";
 const REPORT_SECTION_MODULE_KEY = "lx_report_template_sections";
-const REPORT_TEMPLATE_VALIDATOR_FIELDS = [
-  "examination_validators",
-  "findings_validators",
-  "classification_validators",
-  "intervention_validators",
-  "unit_validators",
-];
 
 function normalizeBundleIdentity(value, fallback) {
   return (
@@ -29,15 +22,12 @@ function mergeUnique(values = []) {
   return [...new Set(values.filter(Boolean))];
 }
 
-function listValue(value) {
-  if (!value) {
-    return [];
-  }
-  return Array.isArray(value) ? value.filter(Boolean) : [value].filter(Boolean);
+export function listValue(value) {
+  return (Array.isArray(value) ? value : [value]).filter(Boolean);
 }
 
-function getGeneratedReportSectionName(reportTemplateRecord) {
-  return `${normalizeBundleIdentity(reportTemplateRecord.name, "bericht")}_befunde`;
+export function getGeneratedReportSectionName(record) {
+  return `${normalizeBundleIdentity(record?.name, "bericht")}_befunde`;
 }
 
 function buildGeneratedReportSections(state) {
@@ -57,49 +47,42 @@ function buildGeneratedReportSections(state) {
     }));
 }
 
-function stripEditorOnlyFields(moduleDefinition, record) {
-  const result = { ...record };
-  moduleDefinition.fields
-    .filter((fieldDefinition) => fieldDefinition.editorOnly)
-    .forEach((fieldDefinition) => {
-      delete result[fieldDefinition.key];
-    });
-  return result;
-}
-
-function buildReportTemplateValidators(record, passthrough) {
-  const fallbackValidators =
-    passthrough?.validators && typeof passthrough.validators === "object" && !Array.isArray(passthrough.validators)
-      ? passthrough.validators
-      : {};
-
-  const validators = {};
-  REPORT_TEMPLATE_VALIDATOR_FIELDS.forEach((fieldName) => {
-    validators[fieldName] = mergeUnique([...listValue(fallbackValidators[fieldName]), ...listValue(record[fieldName])]);
-  });
-
-  return validators;
+function exportRecord(module, record) {
+  const extra = record[RECORD_PASSTHROUGH_KEY];
+  const passthrough = typeof extra === "object" ? { ...extra } : {};
+  const data = { ...record };
+  for (const field of module.fields) {
+    if (field.editorOnly) delete data[field.key];
+  }
+  if (module.key === REPORT_TEMPLATE_MODULE_KEY) {
+    if (Array.isArray(record.report_findings) && record.report_findings.length) {
+      data.report_sections = mergeUnique([getGeneratedReportSectionName(record), ...listValue(data.report_sections)]);
+    }
+    const validators = extra?.validators;
+    const fallback = isObject(validators) ? validators : {};
+    delete passthrough.validators;
+    data.validators = {};
+    for (const key of REPORT_TEMPLATE_VALIDATOR_FIELDS) {
+      data.validators[key] = mergeUnique([...listValue(fallback[key]), ...listValue(record[key])]);
+    }
+  }
+  const result = { model: module.model, ...data, ...passthrough };
+  delete result._documentId;
+  delete result[RECORD_PASSTHROUGH_KEY];
+  return pruneEmpty(result);
 }
 
 function mergeSelectedModules(originalModules, selectedModules) {
   const selected = new Set(selectedModules);
-  const merged = [];
-
-  listValue(originalModules).forEach((moduleKey) => {
-    if (!MODULE_MAP[moduleKey] || selected.has(moduleKey)) {
-      merged.push(moduleKey);
-    }
-  });
-  selectedModules.forEach((moduleKey) => {
-    if (!merged.includes(moduleKey)) {
-      merged.push(moduleKey);
-    }
-  });
+  const merged = listValue(originalModules).filter((key) => !MODULE_MAP[key] || selected.has(key));
+  for (const key of selectedModules) {
+    if (!merged.includes(key)) merged.push(key);
+  }
   return merged;
 }
 
 export function buildRootConfig(bundle, sourceConfig = null) {
-  if (sourceConfig && typeof sourceConfig === "object" && !Array.isArray(sourceConfig)) {
+  if (isObject(sourceConfig)) {
     const result = JSON.parse(JSON.stringify(sourceConfig));
     result.name = String(bundle.name || "").trim();
     result.version = String(bundle.version || "").trim();
@@ -136,7 +119,7 @@ export function buildRootConfig(bundle, sourceConfig = null) {
 }
 
 export function buildModuleConfig(moduleDefinition, sourceConfig = null) {
-  if (sourceConfig && typeof sourceConfig === "object" && !Array.isArray(sourceConfig)) {
+  if (isObject(sourceConfig)) {
     return JSON.parse(JSON.stringify(sourceConfig));
   }
   return pruneEmpty({
@@ -149,6 +132,11 @@ export function buildModuleConfig(moduleDefinition, sourceConfig = null) {
       dirs: ["./data"],
     },
   });
+}
+
+export function moduleDocuments(state, moduleKey) {
+  const documents = state.documents?.[moduleKey];
+  return documents?.length ? documents : [{ id: `${moduleKey}-fallback`, name: "custom.yaml" }];
 }
 
 export function buildFileObjects(state) {
@@ -164,41 +152,12 @@ export function buildFileObjects(state) {
       moduleDefinition,
       state.sourceModuleConfigs?.[moduleKey],
     );
-    const documents = state.documents?.[moduleKey]?.length
-      ? state.documents[moduleKey]
-      : [{ id: `${moduleKey}-fallback`, name: "custom.yaml" }];
+    const documents = moduleDocuments(state, moduleKey);
     documents.forEach((document) => {
       fileObjects[`${moduleKey}/data/${document.name}`] = state.records[moduleKey]
         .filter((record) => record._documentId === document.id)
         .filter((record) => moduleKey !== REPORT_SECTION_MODULE_KEY || !generatedReportSectionNames.has(record.name))
-        .map((record) => {
-          const passthrough =
-            record[RECORD_PASSTHROUGH_KEY] && typeof record[RECORD_PASSTHROUGH_KEY] === "object"
-              ? record[RECORD_PASSTHROUGH_KEY]
-              : {};
-          const exportPassthrough = { ...passthrough };
-          const exportRecord = stripEditorOnlyFields(moduleDefinition, record);
-
-          if (moduleKey === REPORT_TEMPLATE_MODULE_KEY && Array.isArray(record.report_findings) && record.report_findings.length) {
-            exportRecord.report_sections = mergeUnique([
-              getGeneratedReportSectionName(record),
-              ...listValue(exportRecord.report_sections),
-            ]);
-          }
-
-          if (moduleKey === REPORT_TEMPLATE_MODULE_KEY) {
-            delete exportPassthrough.validators;
-            exportRecord.validators = buildReportTemplateValidators(record, passthrough);
-          }
-
-          return pruneEmpty({
-            model: moduleDefinition.model,
-            ...exportRecord,
-            ...exportPassthrough,
-            _documentId: undefined,
-            [RECORD_PASSTHROUGH_KEY]: undefined,
-          });
-        });
+        .map((record) => exportRecord(moduleDefinition, record));
     });
   });
 
@@ -319,95 +278,62 @@ export function buildSourceTree(state) {
 }
 
 export function buildPreviewGroups(state) {
-  const groups = [
+  function configFile(prefix, kind) {
+    return { path: `${prefix}config.yaml`, label: "config.yaml", kind };
+  }
+  return [
     {
       key: "root",
       label: "Basis",
       description: "Zentrale Paketkonfiguration",
-      files: [
-        {
-          path: "config.yaml",
-          label: "config.yaml",
-          kind: "root-config",
-        },
-      ],
+      files: [configFile("", "root-config")],
     },
-  ];
-
-  state.bundle.modules.forEach((moduleKey) => {
-    const moduleDefinition = MODULE_MAP[moduleKey];
-    const documents = state.documents?.[moduleKey]?.length
-      ? state.documents[moduleKey]
-      : [{ id: `${moduleKey}-fallback`, name: "custom.yaml" }];
-    groups.push({
-      key: moduleKey,
-      label: moduleDefinition.label,
-      description: moduleKey,
+    ...state.bundle.modules.map((key) => ({
+      key,
+      label: MODULE_MAP[key].label,
+      description: key,
       files: [
-        {
-          path: `${moduleKey}/config.yaml`,
-          label: "config.yaml",
-          kind: "module-config",
-        },
-        ...documents.map((document) => ({
-          path: `${moduleKey}/data/${document.name}`,
-          label: document.name,
+        configFile(`${key}/`, "module-config"),
+        ...moduleDocuments(state, key).map(({ name, id }) => ({
+          path: `${key}/data/${name}`,
+          label: name,
           kind: "module-data",
-          emphasis: document.name === "custom.yaml" ? "low" : "high",
-          documentId: document.id,
+          emphasis: name === "custom.yaml" ? "low" : "high",
+          documentId: id,
         })),
       ],
-    });
-  });
-
-  return groups;
+    })),
+  ];
 }
 
 export function parseConfigYaml(sourceText) {
   const root = {};
   const stack = [{ indent: -1, value: root }];
 
-  sourceText
-    .split("\n")
-    .map((line) => line.replace(/\t/g, "  "))
-    .forEach((rawLine) => {
-      const trimmed = rawLine.trim();
-      if (!trimmed || trimmed.startsWith("#")) {
-        return;
-      }
+  for (const line of sourceText.split("\n")) {
+    const raw = line.replace(/\t/g, "  ");
+    const text = raw.trim();
+    if (!text || text.startsWith("#")) continue;
+    const indent = raw.match(/^ */)[0].length;
+    while (stack.length > 1 && indent <= stack.at(-1).indent) stack.pop();
+    const parent = stack.at(-1).value;
 
-      const indent = rawLine.match(/^ */)[0].length;
-      while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
-        stack.pop();
-      }
-
-      const parent = stack[stack.length - 1].value;
-
-      if (trimmed.startsWith("- ")) {
-        if (!Array.isArray(parent)) {
-          return;
-        }
-        parent.push(parseScalar(trimmed.slice(2)));
-        return;
-      }
-
-      const separatorIndex = trimmed.indexOf(":");
-      if (separatorIndex === -1) {
-        return;
-      }
-
-      const key = trimmed.slice(0, separatorIndex).trim();
-      const rawValue = trimmed.slice(separatorIndex + 1).trim();
-
-      if (rawValue) {
-        parent[key] = parseScalar(rawValue);
-        return;
-      }
-
-      const nextValue = key === "modules" || key === "depends_on" || key === "dirs" ? [] : {};
-      parent[key] = nextValue;
-      stack.push({ indent, value: nextValue });
-    });
+    if (text.startsWith("- ")) {
+      if (Array.isArray(parent)) parent.push(parseScalar(text.slice(2)));
+      continue;
+    }
+    const separator = text.indexOf(":");
+    if (separator === -1) continue;
+    const key = text.slice(0, separator).trim();
+    const value = text.slice(separator + 1).trim();
+    if (value) {
+      parent[key] = parseScalar(value);
+    } else {
+      const child = ["modules", "depends_on", "dirs"].includes(key) ? [] : {};
+      parent[key] = child;
+      stack.push({ indent, value: child });
+    }
+  }
 
   return root;
 }
@@ -422,26 +348,11 @@ export function loadBundleFromConfig(configInput) {
   });
 }
 
-function parseScalar(rawValue) {
-  if (rawValue === '""' || rawValue === "''") {
-    return "";
+function parseScalar(value) {
+  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    return value.slice(1, -1);
   }
-
-  if ((rawValue.startsWith('"') && rawValue.endsWith('"')) || (rawValue.startsWith("'") && rawValue.endsWith("'"))) {
-    return rawValue.slice(1, -1);
-  }
-
-  if (rawValue === "true") {
-    return true;
-  }
-
-  if (rawValue === "false") {
-    return false;
-  }
-
-  if (!Number.isNaN(Number(rawValue)) && rawValue !== "") {
-    return Number(rawValue);
-  }
-
-  return rawValue;
+  if (value === "true" || value === "false") return value === "true";
+  const number = Number(value);
+  return value !== "" && !Number.isNaN(number) ? number : value;
 }

@@ -1,4 +1,4 @@
-import { buildPreviewGroups, buildSerializedFileMap, buildSourceTree, buildStudyDraft, studyOptions } from "../models/config-loader.js";
+import { buildSerializedFileMap, buildSourceTree, buildStudyDraft, listValue, moduleDocuments, studyOptions } from "../models/config-loader.js";
 import { MODULE_MAP } from "../models/module-definitions.js";
 import {
   PACKAGE_KINDS,
@@ -10,87 +10,41 @@ import {
   isPackageKind,
   packageKindLabel,
 } from "../models/package-kinds.js";
-import { listValidationIssues, validateBundle } from "../models/validator.js";
+import { SELECT_OPTION_LABELS, isObject, listValidationIssues, validateBundle } from "../models/validator.js";
 import { downloadTextFile } from "../utils/download.js";
 import { applyMergePlan, createMergePlan, formatMergeValue } from "../utils/merge-bundle.js";
 import { createPackageArchive, migrateLegacyPackageKind, validatePackage, requestPackage } from "../utils/package-api.js";
 import { downloadBundleZip, importBundleZip } from "../utils/zip-bundle.js";
 import { buildShareUrl } from "../utils/url-hash.js";
 
-const FIELD_OPTION_LABELS = {
-  anesthesiology: "Anästhesiologie",
-  boolean: "Ja/Nein",
-  cardiology: "Kardiologie",
-  condition: "Bedingung",
-  dermatology: "Dermatologie",
-  emergency_medicine: "Notfallmedizin",
-  endocrinology: "Endokrinologie",
-  exponential: "Exponentialverteilung",
-  exists: "muss vorhanden sein",
-  findings: "Befunde",
-  general_medicine: "Allgemeinmedizin",
+const MEDICAL_FIELDS = {
   gastroenterology: "Gastroenterologie",
-  gynecology: "Gynäkologie",
-  hematology: "Hämatologie",
-  history: "Anamnese",
-  intensive_care: "Intensivmedizin",
+  general_medicine: "Allgemeinmedizin",
   internal_medicine: "Innere Medizin",
-  laboratory_medicine: "Labormedizin",
-  log_normal: "Log-Normalverteilung",
-  missing: "muss fehlen",
-  nephrology: "Nephrologie",
+  cardiology: "Kardiologie",
+  pulmonology: "Pneumologie",
   neurology: "Neurologie",
-  normal: "Normalverteilung",
   oncology: "Onkologie",
-  optional: "optional",
+  radiology: "Radiologie",
+  surgery: "Chirurgie",
+  anesthesiology: "Anästhesiologie",
+  intensive_care: "Intensivmedizin",
+  emergency_medicine: "Notfallmedizin",
+  pediatrics: "Pädiatrie",
+  gynecology: "Gynäkologie",
+  urology: "Urologie",
+  dermatology: "Dermatologie",
   orthopedics: "Orthopädie",
   otolaryngology: "Hals-Nasen-Ohren-Heilkunde",
-  pathology: "Pathologie",
-  patient_data: "Patientendaten",
-  pediatrics: "Pädiatrie",
   psychiatry: "Psychiatrie",
-  pulmonology: "Pneumologie",
-  radiology: "Radiologie",
-  required: "erforderlich",
+  pathology: "Pathologie",
+  laboratory_medicine: "Labormedizin",
+  endocrinology: "Endokrinologie",
+  nephrology: "Nephrologie",
+  hematology: "Hämatologie",
   rheumatology: "Rheumatologie",
-  surgery: "Chirurgie",
-  numeric: "Zahl",
-  selection: "Auswahl",
-  text: "Text",
-  uniform: "Gleichverteilung",
-  unknown: "nicht festgelegt",
-  urology: "Urologie",
 };
 
-const MEDICAL_FIELD_OPTIONS = [
-  "gastroenterology",
-  "general_medicine",
-  "internal_medicine",
-  "cardiology",
-  "pulmonology",
-  "neurology",
-  "oncology",
-  "radiology",
-  "surgery",
-  "anesthesiology",
-  "intensive_care",
-  "emergency_medicine",
-  "pediatrics",
-  "gynecology",
-  "urology",
-  "dermatology",
-  "orthopedics",
-  "otolaryngology",
-  "psychiatry",
-  "pathology",
-  "laboratory_medicine",
-  "endocrinology",
-  "nephrology",
-  "hematology",
-  "rheumatology",
-];
-
-const VALIDATOR_COMPARATOR_OPTIONS = ["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in"];
 const VALIDATOR_COMPARATOR_LABELS = {
   eq: "gleich",
   ne: "nicht gleich",
@@ -101,7 +55,6 @@ const VALIDATOR_COMPARATOR_LABELS = {
   in: "einer von",
   not_in: "keiner von",
 };
-const REQUIREMENT_KIND_OPTIONS = ["classification", "classification_choice", "finding", "intervention", "unit"];
 const REQUIREMENT_KIND_LABELS = {
   classification: "Klassifikation",
   classification_choice: "Klassifikation-Auswahlwert",
@@ -117,15 +70,6 @@ const REQUIREMENT_SOURCE_MODULES = {
   unit: "lx_units",
 };
 const IMPORTANT_FIELD_KEYS = new Set(["name", "name_de", "name_en"]);
-const CONCEPT_MODULE_ORDER = [
-  "lx_examinations",
-  "lx_findings",
-  "lx_interventions",
-  "lx_classifications",
-  "lx_classification_choices",
-  "lx_descriptors",
-  "lx_units",
-];
 const CONCEPT_MODULE_TIER = {
   lx_examinations: "Examination",
   lx_findings: "Finding",
@@ -136,8 +80,54 @@ const CONCEPT_MODULE_TIER = {
   lx_units: "Unit",
 };
 
+const CONCEPT_MODULE_ORDER = Object.keys(CONCEPT_MODULE_TIER);
+const CONCEPT_CHILDREN = {
+  lx_examinations: [["findings", "lx_findings"], ["interventions", "lx_interventions"]],
+  lx_findings: [["interventions", "lx_interventions"], ["classifications", "lx_classifications"]],
+  lx_interventions: [["classifications", "lx_classifications"]],
+  lx_classifications: [["classification_choices", "lx_classification_choices"]],
+  lx_classification_choices: [["classification_choice_descriptors", "lx_descriptors"]],
+  lx_descriptors: [["unit", "lx_units"]],
+};
+
 function optionLabel(value) {
-  return FIELD_OPTION_LABELS[value] || VALIDATOR_COMPARATOR_LABELS[value] || REQUIREMENT_KIND_LABELS[value] || value;
+  return MEDICAL_FIELDS[value] || SELECT_OPTION_LABELS[value] || VALIDATOR_COMPARATOR_LABELS[value]
+    || REQUIREMENT_KIND_LABELS[value] || value;
+}
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function createButton(className, label = "", onClick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.textContent = label;
+  if (onClick) button.addEventListener("click", onClick);
+  return button;
+}
+
+function appendOptions(select, values, label = optionLabel) {
+  for (const value of values) select.append(new Option(label(value), value));
+}
+
+function toggleKey(keys, key) {
+  if (keys.has(key)) keys.delete(key);
+  else keys.add(key);
+}
+
+function sectionHeader(className, title, description) {
+  const header = element("div", className);
+  header.append(element("p", "document-label", title), element("p", "document-hint", description));
+  return header;
+}
+
+function moduleErrorCount(validation, moduleKey) {
+  return (validation.moduleErrors[moduleKey] || []).reduce((sum, errors) => sum + errors.length, 0);
 }
 
 export function mountApp({ store }) {
@@ -166,23 +156,40 @@ export function mountApp({ store }) {
   const lintStatus = document.querySelector("#lint-status");
   const lintOutput = document.querySelector("#lint-output");
 
+  const fieldInputs = {
+    tags: createTagsInput,
+    reference: createReferenceInput,
+    "reference-tags": createReferenceTagsInput,
+    "validator-rule": createValidatorRuleInput,
+    "numeric-distribution-params": createNumericDistributionParamsInput,
+    "selection-default-options": createSelectionDefaultOptionsInput,
+  };
+
+  const fieldHints = {
+    tags: "Werte durch Kommas trennen.",
+    "reference-tags": "Einträge aus den im aktuellen Paket angelegten Dateien auswählen.",
+    reference: "Eintrag aus den im aktuellen Paket angelegten Dateien auswählen.",
+    json: "JSON-Objekt eingeben.",
+    "json-list": "JSON-Liste eingeben.",
+    "validator-rule": "Der Textbaustein wird aus der Regel erzeugt und als lx-data-models-Regel exportiert.",
+    "numeric-distribution-params": "Die Eingaben werden als lx-data-models-Verteilungsparameter exportiert.",
+    "selection-default-options": "Eine Zeile pro Option, z.B. adenoma = 1. Das Auswahlmenü nutzt die hier angelegten Auswahloptionen.",
+    boolean: "Häkchen setzen, wenn ja.",
+  };
+
   let activeModuleKey = store.getState().bundle.modules[0] || "lx_examinations";
   let activePreviewGroupKey = "root";
   let activeFilePath = "config.yaml";
   const activeDocumentIds = {};
-  const collapsedFieldKeys = new Set();
-  const expandedFieldKeys = new Set();
+  const fieldExpansion = new Map();
   const openInfoKeys = new Set();
   const expandedTreeNodes = new Set(["files", "hierarchy"]);
   const collapsedSectionKeys = new Set(["module-pickers"]);
   const collapsedRecordKeys = new Set();
   let conceptSearchQuery = "";
   let pendingFocusRecordKey = "";
-  let lintState = {
-    status: "idle",
-    summary: "Noch nicht geprüft.",
-    output: "Noch keine Prüfausgabe.",
-  };
+  const idleLint = { status: "idle", summary: "Noch nicht geprüft.", output: "Noch keine Prüfausgabe." };
+  let lintState = idleLint;
   let zipImportMode = "open";
   let kindNotice = "";
   let pendingMergePlan = null;
@@ -270,7 +277,7 @@ export function mountApp({ store }) {
         const state = store.getState();
         assertPackageKindReady(state.bundle);
         const bundleName = (state.bundle.name || "terminologiepaket").trim() || "terminologiepaket";
-        await downloadBundleZip(buildSerializedFiles(state), `${bundleName}.zip`);
+        await downloadBundleZip(buildSerializedFileMap(state), `${bundleName}.zip`);
         showToast("ZIP zur Veröffentlichung heruntergeladen. In LX-Annotate importieren, um sie zu registrieren und zu aktivieren.");
       } catch (error) {
         console.error(error);
@@ -279,17 +286,13 @@ export function mountApp({ store }) {
     });
   });
 
-  zipOpenButton.addEventListener("click", () => {
-    zipImportMode = "open";
-    zipImportInput.value = "";
-    zipImportInput.click();
-  });
-
-  zipMergeButton.addEventListener("click", () => {
-    zipImportMode = "merge";
-    zipImportInput.value = "";
-    zipImportInput.click();
-  });
+  for (const [button, mode] of [[zipOpenButton, "open"], [zipMergeButton, "merge"]]) {
+    button.addEventListener("click", () => {
+      zipImportMode = mode;
+      zipImportInput.value = "";
+      zipImportInput.click();
+    });
+  }
 
   zipImportInput.addEventListener("change", async (event) => {
     const [file] = event.target.files || [];
@@ -321,7 +324,7 @@ export function mountApp({ store }) {
       render(store.getState());
 
       try {
-        const result = await validatePackage(buildSerializedFiles(store.getState()));
+        const result = await validatePackage(buildSerializedFileMap(store.getState()));
         lintState = {
           status: result.ok ? "ok" : "error",
           summary: result.summary_text || "Prüfung abgeschlossen.",
@@ -344,21 +347,14 @@ export function mountApp({ store }) {
     });
   });
 
-  resetButton.addEventListener("click", () => {
+  function resetDraft(reset, message) {
     resetTransientUiState();
-    store.reset();
-    focusFirstModule();
-    render(store.getState());
-    showToast("Beispielpaket wiederhergestellt.");
-  });
+    reset();
+    focusFirstModule(message);
+  }
 
-  emptyResetButton?.addEventListener("click", () => {
-    resetTransientUiState();
-    store.resetEmpty();
-    focusFirstModule();
-    render(store.getState());
-    showToast("Leeres Paket angelegt.");
-  });
+  resetButton.addEventListener("click", () => resetDraft(() => store.reset(), "Beispielpaket wiederhergestellt."));
+  emptyResetButton?.addEventListener("click", () => resetDraft(() => store.resetEmpty(), "Leeres Paket angelegt."));
 
   conceptSearchInput?.addEventListener("input", (event) => {
     conceptSearchQuery = event.target.value;
@@ -371,11 +367,7 @@ export function mountApp({ store }) {
       if (!sectionKey) {
         return;
       }
-      if (collapsedSectionKeys.has(sectionKey)) {
-        collapsedSectionKeys.delete(sectionKey);
-      } else {
-        collapsedSectionKeys.add(sectionKey);
-      }
+      toggleKey(collapsedSectionKeys, sectionKey);
       syncCollapsibleSections();
     });
   });
@@ -383,7 +375,7 @@ export function mountApp({ store }) {
   store.subscribe(render);
   render(store.getState());
   // Drafts saved before package kinds existed are migrated through lx_dtypes.
-  runLegacyKindMigration(buildSerializedFiles(store.getState()));
+  runLegacyKindMigration(buildSerializedFileMap(store.getState()));
 
   function runLegacyKindMigration(source) {
     if (isPackageKind(store.getState().bundle.package_kind)) {
@@ -405,8 +397,7 @@ export function mountApp({ store }) {
     Object.keys(activeDocumentIds).forEach((moduleKey) => {
       delete activeDocumentIds[moduleKey];
     });
-    collapsedFieldKeys.clear();
-    expandedFieldKeys.clear();
+    fieldExpansion.clear();
     openInfoKeys.clear();
     expandedTreeNodes.clear();
     expandedTreeNodes.add("files");
@@ -418,11 +409,7 @@ export function mountApp({ store }) {
     if (conceptSearchInput) {
       conceptSearchInput.value = "";
     }
-    lintState = {
-      status: "idle",
-      summary: "Noch nicht geprüft.",
-      output: "Noch keine Prüfausgabe.",
-    };
+    lintState = idleLint;
   }
 
   function syncCollapsibleSections() {
@@ -449,82 +436,66 @@ export function mountApp({ store }) {
       return;
     }
     kindNotice = "";
+    replaceDraft(importedState, "ZIP-Paket geöffnet.");
+    runLegacyKindMigration(file);
+  }
+
+  function replaceDraft(state, message) {
     pendingMergePlan = null;
     mergeChoices = {};
-    store.replaceState(importedState);
-    focusFirstModule();
-    render(store.getState());
-    showToast("ZIP-Paket geöffnet.");
-    runLegacyKindMigration(file);
+    store.replaceState(state);
+    focusFirstModule(message);
+  }
+
+  function chooseAll(choice) {
+    mergeChoices = Object.fromEntries(pendingMergePlan.conflicts.map(({ id }) => [id, choice]));
+    renderMergePanel();
   }
 
   function startMerge(importedState) {
     const plan = createMergePlan(store.getState(), importedState);
     if (!plan.additions.length && !plan.conflicts.length && !plan.modulesAdded.length) {
-      pendingMergePlan = null;
-      mergeChoices = {};
-      renderMergePanel();
-      showToast("Keine Unterschiede gefunden.");
+      cancelPendingMerge("Keine Unterschiede gefunden.");
       return;
     }
-
     if (!plan.conflicts.length) {
-      pendingMergePlan = null;
-      mergeChoices = {};
-      store.replaceState(applyMergePlan(plan, {}));
-      focusFirstModule();
-      render(store.getState());
-      showToast(buildMergeSummary(plan, 0));
+      replaceDraft(applyMergePlan(plan), buildMergeSummary(plan, 0));
       return;
     }
 
     pendingMergePlan = plan;
-    mergeChoices = Object.fromEntries(plan.conflicts.map((conflict) => [conflict.id, "current"]));
-    renderMergePanel();
+    chooseAll("current");
     mergePanel?.scrollIntoView({ behavior: "smooth", block: "start" });
     showToast("Bitte Unterschiede prüfen.");
   }
 
   function applyPendingMerge() {
-    if (!pendingMergePlan) {
-      return;
-    }
-    const mergedState = applyMergePlan(pendingMergePlan, mergeChoices);
-    const appliedIncoming = pendingMergePlan.conflicts.filter((conflict) => mergeChoices[conflict.id] === "incoming").length;
-    const summaryText = buildMergeSummary(pendingMergePlan, appliedIncoming);
-    pendingMergePlan = null;
-    mergeChoices = {};
-    store.replaceState(mergedState);
-    focusFirstModule();
-    render(store.getState());
-    showToast(summaryText);
+    if (!pendingMergePlan) return;
+    const merged = applyMergePlan(pendingMergePlan, mergeChoices);
+    const count = pendingMergePlan.conflicts.filter(({ id }) => mergeChoices[id] === "incoming").length;
+    replaceDraft(merged, buildMergeSummary(pendingMergePlan, count));
   }
 
-  function cancelPendingMerge() {
+  function cancelPendingMerge(message) {
     pendingMergePlan = null;
     mergeChoices = {};
     renderMergePanel();
-    showToast("Zusammenführung abgebrochen.");
+    showToast(message);
   }
 
-  function focusFirstModule() {
-    const nextState = store.getState();
-    activeModuleKey = visibleModuleKeys(nextState)[0] || "lx_examinations";
+  function focusFirstModule(message) {
+    activeModuleKey = visibleModuleKeys(store.getState())[0] || "lx_examinations";
     activePreviewGroupKey = "root";
     activeFilePath = "config.yaml";
+    render(store.getState());
+    showToast(message);
   }
 
   function buildMergeSummary(plan, importedConflictCount) {
     const parts = [];
-    if (plan.additions.length) {
-      parts.push(`${plan.additions.length} neue Einträge`);
-    }
-    if (importedConflictCount) {
-      parts.push(`${importedConflictCount} importierte Versionen`);
-    }
-    if (plan.modulesAdded.length) {
-      parts.push(`${plan.modulesAdded.length} neue Module`);
-    }
+    if (plan.additions.length) parts.push(`${plan.additions.length} neue Einträge`);
+    if (importedConflictCount) parts.push(`${importedConflictCount} importierte Versionen`);
+    if (plan.modulesAdded.length) parts.push(`${plan.modulesAdded.length} neue Module`);
     return parts.length ? `${parts.join(", ")} übernommen.` : "Zusammenführung abgeschlossen.";
   }
 
@@ -539,14 +510,13 @@ export function mountApp({ store }) {
   function render(state) {
     try {
       const validation = validateBundle(state);
-      const previewGroups = buildPreviewGroups(state);
 
       if (!state.bundle.modules.includes(activeModuleKey) || MODULE_MAP[activeModuleKey]?.hidden) {
         activeModuleKey = visibleModuleKeys(state)[0] || "lx_examinations";
       }
 
-      if (!previewGroups.some((group) => group.key === activePreviewGroupKey)) {
-        activePreviewGroupKey = previewGroups[0]?.key || "root";
+      if (activePreviewGroupKey !== "root" && !state.bundle.modules.includes(activePreviewGroupKey)) {
+        activePreviewGroupKey = "root";
       }
 
       refreshStudyDraft(state);
@@ -557,7 +527,7 @@ export function mountApp({ store }) {
       renderConceptSearch(state);
       renderFindingSuggestions(state);
       renderModuleEditor(state, validation);
-      renderPreview(state, previewGroups);
+      renderPreview(state);
       renderLintPanel();
       renderMergePanel();
       syncCollapsibleSections();
@@ -568,13 +538,9 @@ export function mountApp({ store }) {
       fileTabs.innerHTML = "";
       filePreview.textContent = `UI-Fehler: ${error?.message || error}`;
 
-      const errorBox = document.createElement("div");
-      errorBox.className = "field field-full";
-      const title = document.createElement("label");
-      title.textContent = "UI-Fehler";
-      const message = document.createElement("p");
-      message.className = "field-hint";
-      message.textContent = `${error?.message || error}`;
+      const errorBox = element("div", "field field-full");
+      const title = element("label", null, "UI-Fehler");
+      const message = element("p", "field-hint", `${error?.message || error}`);
       errorBox.append(title, message);
       moduleEditor.append(errorBox);
     }
@@ -597,7 +563,7 @@ export function mountApp({ store }) {
         label: "Fachbereich",
         type: "select",
         hint: "Wird als medizinischer Fachbereich in der Basis-config.yaml gespeichert.",
-        options: MEDICAL_FIELD_OPTIONS,
+        options: Object.keys(MEDICAL_FIELDS),
       },
       { key: "description", label: "Beschreibung", type: "textarea", hint: "Optionale Paketbeschreibung.", full: true },
     ];
@@ -617,12 +583,7 @@ export function mountApp({ store }) {
         if (currentValue && !optionValues.includes(currentValue)) {
           optionValues.unshift(currentValue);
         }
-        optionValues.forEach((optionValue) => {
-          const option = document.createElement("option");
-          option.value = optionValue;
-          option.textContent = optionLabel(optionValue);
-          input.append(option);
-        });
+        appendOptions(input, optionValues);
       } else {
         input = document.createElement("input");
         input.type = fieldDefinition.type;
@@ -657,10 +618,8 @@ export function mountApp({ store }) {
         }),
       );
       if (fieldDefinition.type === "package-kind" && kindNotice) {
-        const noticeBox = document.createElement("div");
-        noticeBox.className = "field field-full";
-        const notice = document.createElement("p");
-        notice.className = "field-hint";
+        const noticeBox = element("div", "field field-full");
+        const notice = element("p", "field-hint");
         notice.setAttribute("role", "status");
         notice.textContent = kindNotice;
         noticeBox.append(notice);
@@ -672,93 +631,52 @@ export function mountApp({ store }) {
   function createPackageKindSelect(currentKind) {
     const select = document.createElement("select");
     if (!isPackageKind(currentKind)) {
-      const placeholder = document.createElement("option");
-      placeholder.value = "";
-      placeholder.textContent = `${UNCLASSIFIED_PACKAGE_KIND_LABEL} – bitte wählen`;
+      const placeholder = new Option(`${UNCLASSIFIED_PACKAGE_KIND_LABEL} – bitte wählen`, "");
       placeholder.disabled = true;
       select.append(placeholder);
     }
-    PACKAGE_KINDS.forEach((kind) => {
-      const option = document.createElement("option");
-      option.value = kind;
-      option.textContent = packageKindLabel(kind);
-      select.append(option);
-    });
+    appendOptions(select, PACKAGE_KINDS, packageKindLabel);
     return select;
   }
 
+  function createInfoButton(key, label, title, refresh) {
+    const button = createButton(`info-button${openInfoKeys.has(key) ? " active" : ""}`, "i", () => {
+      toggleKey(openInfoKeys, key);
+      refresh(store.getState());
+    });
+    button.title = title;
+    button.setAttribute("aria-label", `${label}: ${title}`);
+    return button;
+  }
+
   function createFieldShell({ fieldKey, labelText, input, hintText, errorText = "", full = false, defaultExpanded = false }) {
-    const wrapper = document.createElement("div");
-    const expanded = isFieldExpanded(fieldKey, defaultExpanded);
+    const expanded = fieldExpansion.get(fieldKey) ?? defaultExpanded;
     const infoOpen = openInfoKeys.has(fieldKey);
-    wrapper.className = `field${full ? " field-full" : ""}${expanded ? "" : " is-collapsed"}${errorText ? " has-error" : ""}`;
+    const wrapper = element("div", `field${full ? " field-full" : ""}${expanded ? "" : " is-collapsed"}${errorText ? " has-error" : ""}`);
 
-    const header = document.createElement("div");
-    header.className = "field-header";
+    const header = element("div", "field-header");
 
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "field-toggle";
-    toggle.textContent = expanded ? "-" : "+";
+    const toggle = createButton("field-toggle", expanded ? "-" : "+");
     toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
     toggle.addEventListener("click", () => {
-      if (expanded) {
-        collapsedFieldKeys.add(fieldKey);
-        expandedFieldKeys.delete(fieldKey);
-      } else {
-        expandedFieldKeys.add(fieldKey);
-        collapsedFieldKeys.delete(fieldKey);
-      }
+      fieldExpansion.set(fieldKey, !expanded);
       render(store.getState());
     });
 
-    const label = document.createElement("span");
-    label.className = "field-label";
-    label.textContent = labelText;
+    const label = element("span", "field-label", labelText);
 
-    const infoButton = document.createElement("button");
-    infoButton.type = "button";
-    infoButton.className = `info-button${infoOpen ? " active" : ""}`;
-    infoButton.textContent = "i";
-    infoButton.title = "Helfertext anzeigen";
-    infoButton.setAttribute("aria-label", `${labelText}: Helfertext anzeigen`);
-    infoButton.addEventListener("click", () => {
-      if (openInfoKeys.has(fieldKey)) {
-        openInfoKeys.delete(fieldKey);
-      } else {
-        openInfoKeys.add(fieldKey);
-      }
-      render(store.getState());
-    });
-
+    const infoButton = createInfoButton(fieldKey, labelText, "Helfertext anzeigen", render);
     header.append(toggle, label, infoButton);
     wrapper.append(header);
 
-    const body = document.createElement("div");
-    body.className = "field-body";
-    if (expanded) {
-      body.append(input);
-    }
+    const body = element("div", "field-body");
+    if (expanded) body.append(input);
 
-    const hint = document.createElement("p");
-    hint.className = `field-hint${errorText ? " field-error" : ""}`;
-    hint.textContent = errorText || hintText;
     if (errorText || infoOpen) {
-      body.append(hint);
+      body.append(element("p", `field-hint${errorText ? " field-error" : ""}`, errorText || hintText));
     }
-
     wrapper.append(body);
     return wrapper;
-  }
-
-  function isFieldExpanded(fieldKey, defaultExpanded) {
-    if (collapsedFieldKeys.has(fieldKey)) {
-      return false;
-    }
-    if (expandedFieldKeys.has(fieldKey)) {
-      return true;
-    }
-    return defaultExpanded;
   }
 
   function renderModulePickers(state) {
@@ -766,8 +684,7 @@ export function mountApp({ store }) {
     const packageKind = state.bundle.package_kind;
 
     if (isPackageKind(packageKind) && !allowedModuleKeys(packageKind).length) {
-      const notice = document.createElement("p");
-      notice.className = "muted";
+      const notice = element("p", "muted");
       notice.textContent = packageKind === "application_data" ? "Neue Stammdaten oben unter „Referenzdaten in Teilen erstellen“ anlegen. Der Assistent speichert einen eigenen Entwurf." : `Der Editor bietet für die Paketart „${packageKindLabel(packageKind)}“ keine eigenen Modultypen an. Inhalte außerhalb der Editor-Module bleiben beim Export unverändert erhalten.`;
       modulePickers.append(notice);
     }
@@ -779,13 +696,10 @@ export function mountApp({ store }) {
         const infoOpen = openInfoKeys.has(infoKey);
         const isSelected = state.bundle.modules.includes(moduleDefinition.key);
         const isAllowed = isModuleAllowedForKind(packageKind, moduleDefinition.key);
-        const card = document.createElement("div");
-        card.className = `picker-card${infoOpen ? " info-open" : ""}${isAllowed ? "" : " is-unavailable"}`;
+        const card = element("div", `picker-card${infoOpen ? " info-open" : ""}${isAllowed ? "" : " is-unavailable"}`);
 
-        const header = document.createElement("div");
-        header.className = "picker-card-header";
-        const label = document.createElement("label");
-        label.className = "picker-card-title";
+        const header = element("div", "picker-card-header");
+        const label = element("label", "picker-card-title");
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.checked = isSelected;
@@ -796,31 +710,15 @@ export function mountApp({ store }) {
         });
 
         label.append(checkbox, document.createTextNode(moduleDefinition.label));
-        const infoButton = document.createElement("button");
-        infoButton.type = "button";
-        infoButton.className = `info-button${infoOpen ? " active" : ""}`;
-        infoButton.textContent = "i";
-        infoButton.title = "Modulinfo anzeigen";
-        infoButton.setAttribute("aria-label", `${moduleDefinition.label}: Modulinfo anzeigen`);
-        infoButton.addEventListener("click", () => {
-          if (openInfoKeys.has(infoKey)) {
-            openInfoKeys.delete(infoKey);
-          } else {
-            openInfoKeys.add(infoKey);
-          }
-          renderModulePickers(store.getState());
-        });
+        const infoButton = createInfoButton(infoKey, moduleDefinition.label, "Modulinfo anzeigen", renderModulePickers);
         header.append(label, infoButton);
         card.append(header);
 
-        const section = document.createElement("p");
-        section.className = "picker-section";
-        section.textContent = `Sektion: Datensätze / ${moduleDefinition.label}`;
+        const section = element("p", "picker-section", `Sektion: Datensätze / ${moduleDefinition.label}`);
         card.append(section);
 
         if (!isAllowed) {
-          const kindNote = document.createElement("p");
-          kindNote.className = `picker-section${isSelected ? " field-error" : ""}`;
+          const kindNote = element("p", `picker-section${isSelected ? " field-error" : ""}`);
           kindNote.textContent = isSelected
             ? `Passt nicht zur Paketart „${packageKindLabel(packageKind)}“ – bitte abwählen.`
             : `Nicht Teil der Paketart „${packageKindLabel(packageKind)}“.`;
@@ -828,8 +726,7 @@ export function mountApp({ store }) {
         }
 
         if (infoOpen) {
-          const description = document.createElement("p");
-          description.className = "picker-info";
+          const description = element("p", "picker-info");
           description.textContent = `${moduleDefinition.description} In der Modulauswahl aktivierst du das Modul; im Datensatzbereich bearbeitest du Einträge; in der Vorschau findest du die erzeugten YAML-Dateien und Konzeptverweise.`;
           card.append(description);
         }
@@ -843,23 +740,15 @@ export function mountApp({ store }) {
     const visibleKeys = visibleModuleKeys(state);
 
     if (!visibleKeys.length) {
-      const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = "Wähle mindestens ein Modul aus, um Datensätze zu bearbeiten.";
-      moduleTabs.append(empty);
+      moduleTabs.append(element("p", "muted", "Wähle mindestens ein Modul aus, um Datensätze zu bearbeiten."));
       return;
     }
 
     visibleKeys.forEach((moduleKey) => {
-      const recordErrorCount = (validation.moduleErrors[moduleKey] || []).reduce(
-        (sum, recordErrors) => sum + recordErrors.length,
-        0,
-      );
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `tab-button${moduleKey === activeModuleKey ? " active" : ""}`;
-      button.textContent = `${MODULE_MAP[moduleKey].label} (${state.records[moduleKey].length})${recordErrorCount ? ` • ${recordErrorCount}` : ""}`;
-      button.addEventListener("click", () => {
+      const recordErrorCount = moduleErrorCount(validation, moduleKey);
+      const label = `${MODULE_MAP[moduleKey].label} (${state.records[moduleKey].length})`;
+      const title = recordErrorCount ? `${label} • ${recordErrorCount}` : label;
+      const button = createButton(`tab-button${moduleKey === activeModuleKey ? " active" : ""}`, title, () => {
         activeModuleKey = moduleKey;
         activePreviewGroupKey = moduleKey;
         render(store.getState());
@@ -881,31 +770,22 @@ export function mountApp({ store }) {
 
     validationIssuesPanel.hidden = false;
     const visibleLimit = 6;
-    const header = document.createElement("div");
-    header.className = "suggestion-header";
-    const title = document.createElement("p");
-    title.className = "document-label";
-    title.textContent = issues.length === 1 ? "1 offener Fehler" : `${issues.length} offene Fehler`;
-    const description = document.createElement("p");
-    description.className = "document-hint";
-    description.textContent =
-      issues.length > visibleLimit
-        ? `Die ersten ${visibleLimit} werden gezeigt. Klick springt zum Eintrag; behobene Fehler verschwinden sofort.`
-        : "Klick springt zum Eintrag; behobene Fehler verschwinden sofort.";
-    header.append(title, description);
+    const limitHint = issues.length > visibleLimit ? `Die ersten ${visibleLimit} werden gezeigt. ` : "";
+    const header = sectionHeader(
+      "suggestion-header",
+      issues.length === 1 ? "1 offener Fehler" : `${issues.length} offene Fehler`,
+      `${limitHint}Klick springt zum Eintrag; behobene Fehler verschwinden sofort.`,
+    );
 
-    const list = document.createElement("div");
-    list.className = "validation-issue-list";
+    const list = element("div", "validation-issue-list");
     list.setAttribute("role", "list");
     issues.slice(0, visibleLimit).forEach((issue) => {
-      const item = document.createElement(issue.editable ? "button" : "div");
-      item.className = "validation-issue";
+      const item = element(issue.editable ? "button" : "div", "validation-issue");
       item.setAttribute("role", "listitem");
-      item.innerHTML = "<strong></strong><span></span>";
-      item.querySelector("strong").textContent = issue.title;
-      item.querySelector("span").textContent = issue.editable
+      const message = issue.editable
         ? issue.message
         : `${issue.message} (automatisch erzeugt, über die Quelleinträge beheben)`;
+      item.append(element("strong", null, issue.title), element("span", null, message));
       if (issue.editable) {
         item.type = "button";
         item.addEventListener("click", () => {
@@ -931,29 +811,19 @@ export function mountApp({ store }) {
     const results = buildConceptSearchResults(state, conceptSearchQuery).slice(0, 12);
 
     if (!conceptSearchQuery.trim()) {
-      const empty = document.createElement("p");
-      empty.className = "reference-empty";
-      empty.textContent = "Suche nach Konzepten, Dateien, Modulen oder Referenzen im aktuellen Paket.";
-      conceptSearchResults.append(empty);
+      conceptSearchResults.append(element("p", "reference-empty", "Suche nach Konzepten, Dateien, Modulen oder Referenzen im aktuellen Paket."));
       return;
     }
 
     if (!results.length) {
-      const empty = document.createElement("p");
-      empty.className = "reference-empty";
-      empty.textContent = "Keine passenden Konzepte gefunden.";
-      conceptSearchResults.append(empty);
+      conceptSearchResults.append(element("p", "reference-empty", "Keine passenden Konzepte gefunden."));
       return;
     }
 
     results.forEach((result) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "concept-result";
+      const button = createButton("concept-result");
       button.setAttribute("role", "listitem");
-      button.innerHTML = "<strong></strong><span></span>";
-      button.querySelector("strong").textContent = result.title;
-      button.querySelector("span").textContent = result.meta;
+      button.append(element("strong", null, result.title), element("span", null, result.meta));
       button.addEventListener("click", () => {
         conceptSearchQuery = result.title;
         if (conceptSearchInput) {
@@ -1026,25 +896,14 @@ export function mountApp({ store }) {
     }
 
     findingSuggestions.hidden = false;
-    const header = document.createElement("div");
-    header.className = "suggestion-header";
-    const title = document.createElement("p");
-    title.className = "document-label";
-    title.textContent = "Vorschläge für neue Befunde";
-    const description = document.createElement("p");
-    description.className = "document-hint";
-    description.textContent = "Fehlende Befunde aus vorhandenen Referenzen übernehmen.";
-    header.append(title, description);
+    const header = sectionHeader(
+      "suggestion-header", "Vorschläge für neue Befunde", "Fehlende Befunde aus vorhandenen Referenzen übernehmen.",
+    );
 
-    const list = document.createElement("div");
-    list.className = "suggestion-list";
+    const list = element("div", "suggestion-list");
     suggestions.slice(0, 8).forEach((suggestion) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "suggestion-chip";
-      button.innerHTML = "<strong></strong><span></span>";
-      button.querySelector("strong").textContent = suggestion.name;
-      button.querySelector("span").textContent = suggestion.sources.join(", ");
+      const button = createButton("suggestion-chip");
+      button.append(element("strong", null, suggestion.name), element("span", null, suggestion.sources.join(", ")));
       button.addEventListener("click", () => {
         const findingDocumentId =
           activeModuleKey === "lx_findings"
@@ -1080,21 +939,16 @@ export function mountApp({ store }) {
       references.get(normalizedName).add(source);
     };
 
-    (state.records.lx_examinations || []).forEach((record) => {
-      (Array.isArray(record.findings) ? record.findings : []).forEach((name) => {
-        addReference(name, record.name ? `Untersuchung ${record.name}` : "Untersuchung");
-      });
-    });
-    (state.records.lx_report_templates || []).forEach((record) => {
-      (Array.isArray(record.report_findings) ? record.report_findings : []).forEach((name) => {
-        addReference(name, record.name ? `Bericht ${record.name}` : "Bericht");
-      });
-    });
-    (state.records.lx_report_template_sections || []).forEach((record) => {
-      (Array.isArray(record.findings) ? record.findings : []).forEach((name) => {
-        addReference(name, record.name ? `Berichtsabschnitt ${record.name}` : "Berichtsabschnitt");
-      });
-    });
+    for (const [module, field, label] of [
+      ["lx_examinations", "findings", "Untersuchung"],
+      ["lx_report_templates", "report_findings", "Bericht"],
+      ["lx_report_template_sections", "findings", "Berichtsabschnitt"],
+    ]) {
+      for (const record of state.records[module] || []) {
+        if (!Array.isArray(record[field])) continue;
+        for (const name of record[field]) addReference(name, record.name ? `${label} ${record.name}` : label);
+      }
+    }
 
     return [...references.entries()].map(([name, sources]) => ({ name, sources: [...sources] }));
   }
@@ -1148,51 +1002,42 @@ export function mountApp({ store }) {
     }, 1400);
   }
 
+  function selectDocument(entry) {
+    if (entry) {
+      activeDocumentIds[activeModuleKey] = entry.id;
+      activePreviewGroupKey = activeModuleKey;
+      activeFilePath = `${activeModuleKey}/data/${entry.name}`;
+    }
+    render(store.getState());
+  }
+
   function renderModuleEditor(state, validation) {
     moduleEditor.innerHTML = "";
 
     if (!visibleModuleKeys(state).length) {
-      const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = "Keine Module ausgewählt.";
-      moduleEditor.append(empty);
+      moduleEditor.append(element("p", "muted", "Keine Module ausgewählt."));
       return;
     }
 
     const moduleDefinition = MODULE_MAP[activeModuleKey];
-    const documents = state.documents?.[activeModuleKey]?.length
-      ? state.documents[activeModuleKey]
-      : [{ id: `${activeModuleKey}-fallback`, name: "custom.yaml" }];
+    const documents = moduleDocuments(state, activeModuleKey);
     if (!activeDocumentIds[activeModuleKey] || !documents.some((docEntry) => docEntry.id === activeDocumentIds[activeModuleKey])) {
       activeDocumentIds[activeModuleKey] = documents[0]?.id || null;
     }
     const activeDocumentId = activeDocumentIds[activeModuleKey];
-    const stack = document.createElement("div");
-    stack.className = "module-editor-stack";
+    const stack = element("div", "module-editor-stack");
 
-    const actions = document.createElement("div");
-    actions.className = "module-actions";
+    const actions = element("div", "module-actions");
 
-    const summary = document.createElement("p");
-    summary.className = "module-summary";
-    const moduleErrorCount = (validation.moduleErrors[activeModuleKey] || []).reduce(
-      (sum, recordErrors) => sum + recordErrors.length,
-      0,
-    );
-    summary.textContent = `${moduleDefinition.description}${moduleErrorCount ? ` • ${moduleErrorCount} Validierungsprobleme` : ""}`;
+    const summary = element("p", "module-summary");
+    const errorCount = moduleErrorCount(validation, activeModuleKey);
+    summary.textContent = `${moduleDefinition.description}${errorCount ? ` • ${errorCount} Validierungsprobleme` : ""}`;
 
-    const addButton = document.createElement("button");
-    addButton.type = "button";
-    addButton.className = "secondary-button";
-    addButton.textContent = "Neuer Eintrag";
-    addButton.addEventListener("click", () => {
+    const addButton = createButton("secondary-button", "Neuer Eintrag", () => {
       store.addRecord(activeModuleKey, activeDocumentId);
     });
 
-    const addDocumentButton = document.createElement("button");
-    addDocumentButton.type = "button";
-    addDocumentButton.className = "icon-button";
-    addDocumentButton.textContent = "+";
+    const addDocumentButton = createButton("icon-button", "+");
     addDocumentButton.title = "Neue Datei anlegen";
     addDocumentButton.setAttribute("aria-label", "Neue Datei anlegen");
     addDocumentButton.addEventListener("click", () => {
@@ -1201,20 +1046,10 @@ export function mountApp({ store }) {
         return;
       }
       store.addDocument(activeModuleKey, fileName);
-      const nextState = store.getState();
-      const nextDocument = nextState.documents[activeModuleKey][nextState.documents[activeModuleKey].length - 1];
-      if (nextDocument) {
-        activeDocumentIds[activeModuleKey] = nextDocument.id;
-        activePreviewGroupKey = activeModuleKey;
-        activeFilePath = `${activeModuleKey}/data/${nextDocument.name}`;
-      }
-      render(store.getState());
+      selectDocument(store.getState().documents[activeModuleKey].at(-1));
     });
 
-    const removeDocumentButton = document.createElement("button");
-    removeDocumentButton.type = "button";
-    removeDocumentButton.className = "icon-button";
-    removeDocumentButton.textContent = "-";
+    const removeDocumentButton = createButton("icon-button", "-");
     removeDocumentButton.title = "Aktive Datei entfernen";
     removeDocumentButton.setAttribute("aria-label", "Aktive Datei entfernen");
     removeDocumentButton.disabled = documents.length <= 1;
@@ -1230,63 +1065,30 @@ export function mountApp({ store }) {
         return;
       }
       store.removeDocument(activeModuleKey, activeDocument.id);
-      const nextState = store.getState();
-      const fallbackDocument = nextState.documents[activeModuleKey][0];
-      if (fallbackDocument) {
-        activeDocumentIds[activeModuleKey] = fallbackDocument.id;
-        activePreviewGroupKey = activeModuleKey;
-        activeFilePath = `${activeModuleKey}/data/${fallbackDocument.name}`;
-      }
-      render(store.getState());
+      selectDocument(store.getState().documents[activeModuleKey][0]);
     });
 
-    const documentButtonGroup = document.createElement("div");
-    documentButtonGroup.className = "document-button-group";
+    const documentButtonGroup = element("div", "document-button-group");
     documentButtonGroup.append(addDocumentButton, removeDocumentButton);
 
     actions.append(summary, documentButtonGroup, addButton);
     stack.append(actions);
 
-    const documentToolbar = document.createElement("div");
-    documentToolbar.className = "document-toolbar";
+    const documentToolbar = element("div", "document-toolbar");
 
-    const documentMeta = document.createElement("div");
-    documentMeta.className = "document-meta";
+    const documentMeta = sectionHeader("document-meta", "Dokumente", "Wähle oder benenne die YAML-Datei für dieses Modul.");
 
-    const documentLabel = document.createElement("p");
-    documentLabel.className = "document-label";
-    documentLabel.textContent = "Dokumente";
-
-    const documentHint = document.createElement("p");
-    documentHint.className = "document-hint";
-    documentHint.textContent = "Wähle oder benenne die YAML-Datei für dieses Modul.";
-
-    documentMeta.append(documentLabel, documentHint);
-
-    const documentTabs = document.createElement("div");
-    documentTabs.className = "tab-strip document-tabs";
+    const documentTabs = element("div", "tab-strip document-tabs");
     documents.forEach((docEntry) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `tab-button${docEntry.id === activeDocumentId ? " active" : ""}${docEntry.name === "custom.yaml" ? " subtle-tab" : ""}`;
-      button.textContent = docEntry.name;
-      button.addEventListener("click", () => {
-        activeDocumentIds[activeModuleKey] = docEntry.id;
-        activePreviewGroupKey = activeModuleKey;
-        activeFilePath = `${activeModuleKey}/data/${docEntry.name}`;
-        render(store.getState());
-      });
-      documentTabs.append(button);
+      const active = docEntry.id === activeDocumentId ? " active" : "";
+      const subtle = docEntry.name === "custom.yaml" ? " subtle-tab" : "";
+      documentTabs.append(createButton(`tab-button${active}${subtle}`, docEntry.name, () => selectDocument(docEntry)));
     });
 
     documentToolbar.append(documentMeta, documentTabs);
     stack.append(documentToolbar);
 
-    const renameDocumentButton = document.createElement("button");
-    renameDocumentButton.type = "button";
-    renameDocumentButton.className = "ghost-button";
-    renameDocumentButton.textContent = "Datei umbenennen";
-    renameDocumentButton.addEventListener("click", () => {
+    const renameDocumentButton = createButton("ghost-button", "Datei umbenennen", () => {
       const activeDocument = documents.find((docEntry) => docEntry.id === activeDocumentId);
       if (!activeDocument) {
         return;
@@ -1310,10 +1112,7 @@ export function mountApp({ store }) {
       .filter(({ record }) => record._documentId === activeDocumentId);
 
     if (!visibleRecords.length) {
-      const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = `Noch keine ${moduleDefinition.label.toLowerCase()} in dieser Datei. Füge den ersten Eintrag hinzu.`;
-      stack.append(empty);
+      stack.append(element("p", "muted", `Noch keine ${moduleDefinition.label.toLowerCase()} in dieser Datei. Füge den ersten Eintrag hinzu.`));
     }
 
     visibleRecords.forEach(({ record, actualIndex }, recordIndex) => {
@@ -1332,17 +1131,12 @@ export function mountApp({ store }) {
       kicker.textContent = `Eintrag ${recordIndex + 1}${recordErrors.length ? ` • ${recordErrors.length} Fehler` : ""}`;
       title.textContent = record.name || "Unbenannter Eintrag";
 
-      const collapseRecordButton = document.createElement("button");
-      collapseRecordButton.className = "ghost-button record-collapse-button";
+      const collapseRecordButton = element("button", "ghost-button record-collapse-button");
       collapseRecordButton.type = "button";
       collapseRecordButton.textContent = isRecordCollapsed ? "Öffnen" : "Einklappen";
       collapseRecordButton.setAttribute("aria-expanded", isRecordCollapsed ? "false" : "true");
       collapseRecordButton.addEventListener("click", () => {
-        if (collapsedRecordKeys.has(recordKey)) {
-          collapsedRecordKeys.delete(recordKey);
-        } else {
-          collapsedRecordKeys.add(recordKey);
-        }
+        toggleKey(collapsedRecordKeys, recordKey);
         render(store.getState());
       });
       recordActions.prepend(collapseRecordButton);
@@ -1366,102 +1160,50 @@ export function mountApp({ store }) {
     moduleEditor.append(stack);
   }
 
-  function createField(fieldDefinition, record, recordErrors, recordIndex, title) {
-    let input;
+  function createFieldInput(field, record, recordIndex, title) {
+    const { type, key, options } = field;
+    if (fieldInputs[type]) return fieldInputs[type](field, record, recordIndex, title);
 
-    if (fieldDefinition.type === "textarea") {
-      input = document.createElement("textarea");
-      input.value = record[fieldDefinition.key] || "";
-      input.placeholder = fieldDefinition.placeholder || "";
-      input.addEventListener("input", (event) => {
-        store.updateRecordField(activeModuleKey, recordIndex, fieldDefinition.key, event.target.value, { emit: false });
-        if (fieldDefinition.key === "name") {
-          title.textContent = event.target.value || "Unbenannter Eintrag";
-        }
+    const value = record[key];
+    if (type === "select") {
+      const select = document.createElement("select");
+      appendOptions(select, options);
+      select.value = value || options[0];
+      select.addEventListener("change", () => store.updateRecordField(activeModuleKey, recordIndex, key, select.value));
+      return select;
+    }
+    if (type === "boolean") {
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = value === true;
+      checkbox.addEventListener("change", () => {
+        store.updateRecordField(activeModuleKey, recordIndex, key, checkbox.checked);
         refreshDerivedViews();
       });
-    } else if (fieldDefinition.type === "reference") {
-      input = createReferenceInput(fieldDefinition, record, recordIndex, title);
-    } else if (fieldDefinition.type === "select") {
-      input = document.createElement("select");
-      fieldDefinition.options.forEach((optionValue) => {
-        const option = document.createElement("option");
-        option.value = optionValue;
-        option.textContent = optionLabel(optionValue);
-        input.append(option);
-      });
-      input.value = record[fieldDefinition.key] || fieldDefinition.options[0];
-      input.addEventListener("change", (event) => {
-        store.updateRecordField(activeModuleKey, recordIndex, fieldDefinition.key, event.target.value);
-      });
-    } else if (fieldDefinition.type === "boolean") {
-      input = document.createElement("input");
-      input.type = "checkbox";
-      input.checked = record[fieldDefinition.key] === true;
-      input.addEventListener("change", (event) => {
-        store.updateRecordField(activeModuleKey, recordIndex, fieldDefinition.key, event.target.checked);
-        refreshDerivedViews();
-      });
-    } else if (fieldDefinition.type === "reference-tags") {
-      input = createReferenceTagsInput(fieldDefinition, record, recordIndex);
-    } else if (fieldDefinition.type === "validator-rule") {
-      input = createValidatorRuleInput(fieldDefinition, record, recordIndex);
-    } else if (fieldDefinition.type === "numeric-distribution-params") {
-      input = createNumericDistributionParamsInput(fieldDefinition, record, recordIndex);
-    } else if (fieldDefinition.type === "selection-default-options") {
-      input = createSelectionDefaultOptionsInput(fieldDefinition, record, recordIndex);
-    } else if (fieldDefinition.type === "json" || fieldDefinition.type === "json-list") {
-      input = document.createElement("textarea");
-      input.placeholder = fieldDefinition.placeholder || "";
-      const fieldValue = record[fieldDefinition.key];
-      input.value =
-        fieldDefinition.type === "json-list"
-          ? Array.isArray(fieldValue)
-            ? JSON.stringify(fieldValue, null, 2)
-            : ""
-          : fieldValue && typeof fieldValue === "object" && !Array.isArray(fieldValue)
-            ? JSON.stringify(fieldValue, null, 2)
-            : "";
-      input.addEventListener("input", (event) => {
-        store.updateRecordField(activeModuleKey, recordIndex, fieldDefinition.key, event.target.value, { emit: false });
-        refreshDerivedViews();
-      });
-    } else if (fieldDefinition.type === "tags") {
-      input = createTagsInput(fieldDefinition, record, recordIndex);
+      return checkbox;
+    }
+
+    const multiline = ["textarea", "json", "json-list"].includes(type);
+    const input = document.createElement(multiline ? "textarea" : "input");
+    if (!multiline) input.type = type === "number" ? "number" : "text";
+    input.placeholder = field.placeholder || "";
+    if (type === "json" || type === "json-list") {
+      const valid = type === "json-list" ? Array.isArray(value) : isObject(value);
+      input.value = valid ? JSON.stringify(value, null, 2) : "";
     } else {
-      input = document.createElement("input");
-      input.type = fieldDefinition.type === "number" ? "number" : "text";
-      input.placeholder = fieldDefinition.placeholder || "";
-      input.value = record[fieldDefinition.key] ?? "";
-      input.addEventListener("input", (event) => {
-        store.updateRecordField(activeModuleKey, recordIndex, fieldDefinition.key, event.target.value, { emit: false });
-        if (fieldDefinition.key === "name") {
-          title.textContent = event.target.value || "Unbenannter Eintrag";
-        }
-        refreshDerivedViews();
-      });
+      input.value = type === "textarea" ? value || "" : value ?? "";
     }
+    input.addEventListener("input", () => {
+      store.updateRecordField(activeModuleKey, recordIndex, key, input.value, { emit: false });
+      if (key === "name") title.textContent = input.value || "Unbenannter Eintrag";
+      refreshDerivedViews();
+    });
+    return input;
+  }
 
-    let defaultHint = "Optional, sofern der nachgelagerte Validator das Feld nicht verlangt.";
-    if (fieldDefinition.type === "tags") {
-      defaultHint = "Werte durch Kommas trennen.";
-    } else if (fieldDefinition.type === "reference-tags") {
-      defaultHint = "Einträge aus den im aktuellen Paket angelegten Dateien auswählen.";
-    } else if (fieldDefinition.type === "reference") {
-      defaultHint = "Eintrag aus den im aktuellen Paket angelegten Dateien auswählen.";
-    } else if (fieldDefinition.type === "json") {
-      defaultHint = "JSON-Objekt eingeben.";
-    } else if (fieldDefinition.type === "json-list") {
-      defaultHint = "JSON-Liste eingeben.";
-    } else if (fieldDefinition.type === "validator-rule") {
-      defaultHint = "Der Textbaustein wird aus der Regel erzeugt und als lx-data-models-Regel exportiert.";
-    } else if (fieldDefinition.type === "numeric-distribution-params") {
-      defaultHint = "Die Eingaben werden als lx-data-models-Verteilungsparameter exportiert.";
-    } else if (fieldDefinition.type === "selection-default-options") {
-      defaultHint = "Eine Zeile pro Option, z.B. adenoma = 1. Das Auswahlmenü nutzt die hier angelegten Auswahloptionen.";
-    } else if (fieldDefinition.type === "boolean") {
-      defaultHint = "Häkchen setzen, wenn ja.";
-    }
+  function createField(fieldDefinition, record, recordErrors, recordIndex, title) {
+    const input = createFieldInput(fieldDefinition, record, recordIndex, title);
+    let defaultHint = fieldHints[fieldDefinition.type] || "Optional, sofern der nachgelagerte Validator das Feld nicht verlangt.";
     if (fieldDefinition.sourceModule && !fieldDefinition.computed) {
       const owner = MODULE_MAP[fieldDefinition.sourceModule].label;
       defaultHint = `Verweis auf „${owner}“. Dort einmal anlegen und hier auswählen. Gespeichert wird der Name, damit alle Verwendungen dieselbe Definition nutzen.`;
@@ -1469,16 +1211,8 @@ export function mountApp({ store }) {
       defaultHint = "Diese Kennung hier einmal festlegen. Andere Einträge verwenden sie als Verweis. Für übersetzte Texte die Bezeichnungsfelder verwenden.";
     }
     const errorText = recordErrors.find((error) => error.startsWith(fieldDefinition.label)) || "";
-    const isFullWidth = [
-      "textarea",
-      "tags",
-      "reference-tags",
-      "json",
-      "json-list",
-      "validator-rule",
-      "numeric-distribution-params",
-      "selection-default-options",
-    ].includes(fieldDefinition.type);
+    const isFullWidth = ["textarea", "tags", "reference-tags", "json", "json-list",
+      "validator-rule", "numeric-distribution-params", "selection-default-options"].includes(fieldDefinition.type);
 
     return createFieldShell({
       fieldKey: `record:${activeModuleKey}:${record._documentId || "document"}:${recordIndex}:${fieldDefinition.key}`,
@@ -1491,9 +1225,20 @@ export function mountApp({ store }) {
     });
   }
 
+  function renderTagChips(list, values, sourceModule, emptyText, remove) {
+    list.replaceChildren();
+    if (!values.length) list.append(element("p", "reference-empty", emptyText));
+    for (const value of values) {
+      const chip = createButton("tag-chip", `${displayNameFor(sourceModule, value) || value} x`, () => {
+        remove(values.filter((candidate) => candidate !== value));
+      });
+      chip.title = `${value} entfernen`;
+      list.append(chip);
+    }
+  }
+
   function createTagsInput(fieldDefinition, record, recordIndex) {
-    const container = document.createElement("div");
-    container.className = "tag-box";
+    const container = element("div", "tag-box");
     const values = Array.isArray(record[fieldDefinition.key]) ? record[fieldDefinition.key] : [];
     const sourceRecords = fieldDefinition.sourceModule ? getSourceRecords(fieldDefinition.sourceModule) : [];
     const optionValues = sourceRecords
@@ -1501,34 +1246,12 @@ export function mountApp({ store }) {
       .filter((value) => value && !values.includes(value));
     const datalistId = `tag-options-${activeModuleKey}-${recordIndex}-${fieldDefinition.key}`;
 
-    const chipList = document.createElement("div");
-    chipList.className = "tag-chip-list";
-    if (!values.length) {
-      const empty = document.createElement("p");
-      empty.className = "reference-empty";
-      empty.textContent = "Noch keine Werte eingetragen.";
-      chipList.append(empty);
-    }
-
-    values.forEach((value) => {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "tag-chip";
-      chip.textContent = `${displayNameFor(fieldDefinition.sourceModule, value) || value} x`;
-      chip.title = `${value} entfernen`;
-      chip.addEventListener("click", () => {
-        store.updateRecordField(
-          activeModuleKey,
-          recordIndex,
-          fieldDefinition.key,
-          values.filter((candidate) => candidate !== value),
-        );
-      });
-      chipList.append(chip);
+    const chipList = element("div", "tag-chip-list");
+    renderTagChips(chipList, values, fieldDefinition.sourceModule, "Noch keine Werte eingetragen.", (remaining) => {
+      store.updateRecordField(activeModuleKey, recordIndex, fieldDefinition.key, remaining);
     });
 
-    const inputRow = document.createElement("div");
-    inputRow.className = "tag-input-row";
+    const inputRow = element("div", "tag-input-row");
 
     const input = document.createElement("input");
     input.type = "text";
@@ -1564,11 +1287,7 @@ export function mountApp({ store }) {
       }
     });
 
-    const addButton = document.createElement("button");
-    addButton.type = "button";
-    addButton.className = "ghost-button tag-add-button";
-    addButton.textContent = "Hinzufügen";
-    addButton.addEventListener("click", () => addValues(input.value));
+    const addButton = createButton("ghost-button tag-add-button", "Hinzufügen", () => addValues(input.value));
 
     inputRow.append(input, addButton);
 
@@ -1614,31 +1333,22 @@ export function mountApp({ store }) {
   }
 
   function appendReferenceOptions(select, moduleKey, currentValue = "") {
-    const optionValues = new Set();
-    getSourceRecords(moduleKey).forEach((sourceRecord) => {
-      optionValues.add(sourceRecord.name);
-      const option = document.createElement("option");
-      option.value = sourceRecord.name;
-      option.textContent = recordDisplayName(sourceRecord);
-      select.append(option);
-    });
-
-    if (currentValue && !optionValues.has(currentValue)) {
-      const option = document.createElement("option");
-      option.value = currentValue;
-      option.textContent = currentValue;
-      select.append(option);
+    const records = getSourceRecords(moduleKey);
+    for (const record of records) select.append(new Option(recordDisplayName(record), record.name));
+    if (currentValue && !records.some((record) => record.name === currentValue)) {
+      select.append(new Option(currentValue, currentValue));
     }
   }
 
-  function createReferenceInput(fieldDefinition, record, recordIndex, title) {
+  function createSelect(placeholder) {
     const select = document.createElement("select");
-    const currentValue = record[fieldDefinition.key] || "";
+    select.append(new Option(placeholder, ""));
+    return select;
+  }
 
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = fieldDefinition.placeholder || "Eintrag auswählen";
-    select.append(placeholder);
+  function createReferenceInput(fieldDefinition, record, recordIndex, title) {
+    const currentValue = record[fieldDefinition.key] || "";
+    const select = createSelect(fieldDefinition.placeholder || "Eintrag auswählen");
     appendReferenceOptions(select, fieldDefinition.sourceModule, currentValue);
 
     select.value = currentValue;
@@ -1652,12 +1362,9 @@ export function mountApp({ store }) {
   }
 
   function createValidatorRuleInput(fieldDefinition, record, recordIndex) {
-    const container = document.createElement("div");
-    container.className = "validator-rule-builder";
+    const container = element("div", "validator-rule-builder");
     const query = record[fieldDefinition.key] && typeof record[fieldDefinition.key] === "object" ? record[fieldDefinition.key] : {};
-    const ruleText = document.createElement("p");
-    ruleText.className = "rule-text-block";
-    ruleText.textContent = buildValidatorRuleText(record, query);
+    const ruleText = element("p", "rule-text-block", buildValidatorRuleText(record, query));
     container.append(ruleText);
 
     if (record.operator !== "condition") {
@@ -1666,115 +1373,64 @@ export function mountApp({ store }) {
 
     const clause = getFirstConditionClause(query);
     const requirement = getFirstRequirementReference(query);
-    const controls = document.createElement("div");
-    controls.className = "rule-builder-grid";
+    const controls = element("div", "rule-builder-grid");
 
-    const conditionClassification = createRuleSelect(
-      "Wenn Klassifikation",
-      "Klassifikation auswählen",
-      clause.classification || "",
-      (select) => appendReferenceOptions(select, "lx_classifications", clause.classification || ""),
+    function referenceSelect(label, placeholder, key, value) {
+      return createRuleSelect(label, placeholder, value, (select) => appendReferenceOptions(select, key, value));
+    }
+    const conditionClassification = referenceSelect(
+      "Wenn Klassifikation", "Klassifikation auswählen", "lx_classifications", clause.classification || "",
     );
-    const comparator = createRuleSelect("Vergleich", "Vergleich auswählen", clause.comparator || "eq", (select) => {
-      VALIDATOR_COMPARATOR_OPTIONS.forEach((optionValue) => {
-        const option = document.createElement("option");
-        option.value = optionValue;
-        option.textContent = optionLabel(optionValue);
-        select.append(option);
-      });
-    });
+    const comparator = createRuleSelect("Vergleich", "Vergleich auswählen", clause.comparator || "eq",
+      (select) => appendOptions(select, Object.keys(VALIDATOR_COMPARATOR_LABELS)));
     const valueInput = createRuleTextInput("Wert", getClauseValueText(clause));
-    const requirementKind = createRuleSelect("Dann erforderlich", "Art auswählen", requirement.kind || "classification", (select) => {
-      REQUIREMENT_KIND_OPTIONS.forEach((optionValue) => {
-        const option = document.createElement("option");
-        option.value = optionValue;
-        option.textContent = optionLabel(optionValue);
-        select.append(option);
-      });
-    });
-    let writeQuery = () => {};
-    const requirementSourceModule = REQUIREMENT_SOURCE_MODULES[requirementKind.input.value] || "lx_classifications";
-    const requirementName =
-      requirementKind.input.value === "classification_choice"
-        ? createRuleMultiReferenceSelect(
-            "Eintrag",
-            "Auswahlwert hinzufügen",
-            getRequirementReferenceNames(requirement),
-            requirementSourceModule,
-            () => writeQuery(),
-          )
-        : createRuleSelect(
-            "Eintrag",
-            "Eintrag auswählen",
-            requirement.name || "",
-            (select) => appendReferenceOptions(select, requirementSourceModule, requirement.name || ""),
-          );
+    const requirementKind = createRuleSelect("Dann erforderlich", "Art auswählen", requirement.kind || "classification",
+      (select) => appendOptions(select, Object.keys(REQUIREMENT_KIND_LABELS)));
+    const kind = requirementKind.input.value;
+    const source = REQUIREMENT_SOURCE_MODULES[kind] || "lx_classifications";
+    const requirementName = kind === "classification_choice"
+      ? createRuleMultiReferenceSelect("Eintrag", "Auswahlwert hinzufügen", getRequirementReferenceNames(requirement), source, writeQuery)
+      : referenceSelect("Eintrag", "Eintrag auswählen", source, requirement.name || "");
+    const requirementClassification = kind === "unit"
+      ? referenceSelect("Für Klassifikation", "Klassifikation auswählen", "lx_classifications",
+          requirement.classification || record.classification || "")
+      : null;
 
-    controls.append(conditionClassification.wrapper, comparator.wrapper, valueInput.wrapper, requirementKind.wrapper, requirementName.wrapper);
-
-    let requirementClassification = null;
-    if (requirementKind.input.value === "unit") {
-      requirementClassification = createRuleSelect(
-        "Für Klassifikation",
-        "Klassifikation auswählen",
-        requirement.classification || record.classification || "",
-        (select) => appendReferenceOptions(select, "lx_classifications", requirement.classification || record.classification || ""),
-      );
-      controls.append(requirementClassification.wrapper);
+    for (const control of [conditionClassification, comparator, valueInput, requirementKind, requirementName, requirementClassification]) {
+      if (!control) continue;
+      controls.append(control.wrapper);
+      if (control !== requirementKind && !control.getValues) control.input.addEventListener("change", writeQuery);
     }
-
-    writeQuery = () => {
-      store.updateRecordField(
-        activeModuleKey,
-        recordIndex,
-        fieldDefinition.key,
-        buildConditionQuery({
-          classification: conditionClassification.input.value,
-          comparator: comparator.input.value,
-          valueText: valueInput.input.value,
-          requirementKind: requirementKind.input.value,
-          requirementNames: requirementName.getValues ? requirementName.getValues() : [requirementName.input.value],
-          requirementClassification: requirementClassification?.input.value || record.classification || "",
-        }),
-      );
-    };
-
-    const writeQueryInputs = [conditionClassification.input, comparator.input];
-    if (!requirementName.getValues) {
-      writeQueryInputs.push(requirementName.input);
-    }
-    writeQueryInputs.forEach((input) => {
-      input.addEventListener("change", writeQuery);
-    });
     requirementKind.input.addEventListener("change", () => {
-      if (requirementName.clear) {
-        requirementName.clear();
-      } else {
-        requirementName.input.value = "";
-      }
+      if (requirementName.clear) requirementName.clear();
+      else requirementName.input.value = "";
       writeQuery();
     });
-    if (requirementClassification) {
-      requirementClassification.input.addEventListener("change", writeQuery);
+
+    function writeQuery() {
+      const condition = buildConditionQuery({
+        classification: conditionClassification.input.value,
+        comparator: comparator.input.value,
+        valueText: valueInput.input.value,
+        requirementKind: requirementKind.input.value,
+        requirementNames: requirementName.getValues?.() || [requirementName.input.value],
+        requirementClassification: requirementClassification?.input.value || record.classification || "",
+      });
+      store.updateRecordField(activeModuleKey, recordIndex, fieldDefinition.key, condition);
     }
-    valueInput.input.addEventListener("change", writeQuery);
 
     container.append(controls);
     return container;
   }
 
   function createNumericDistributionParamsInput(fieldDefinition, record, recordIndex) {
-    const container = document.createElement("div");
-    container.className = "validator-rule-builder";
+    const container = element("div", "validator-rule-builder");
     const params = getObjectFieldValue(record[fieldDefinition.key]);
 
-    const ruleText = document.createElement("p");
-    ruleText.className = "rule-text-block";
-    ruleText.textContent = buildNumericDistributionText(record, params);
+    const ruleText = element("p", "rule-text-block", buildNumericDistributionText(record, params));
     container.append(ruleText);
 
-    const controls = document.createElement("div");
-    controls.className = "rule-builder-grid";
+    const controls = element("div", "rule-builder-grid");
     const lowInput = createDescriptorNumberInput("Untergrenze", params.low ?? record.numeric_min ?? "", "0");
     const highInput = createDescriptorNumberInput("Obergrenze", params.high ?? record.numeric_max ?? "", "100");
     controls.append(lowInput.wrapper, highInput.wrapper);
@@ -1795,27 +1451,18 @@ export function mountApp({ store }) {
   }
 
   function createSelectionDefaultOptionsInput(fieldDefinition, record, recordIndex) {
-    const container = document.createElement("div");
-    container.className = "validator-rule-builder";
+    const container = element("div", "validator-rule-builder");
     const params = getObjectFieldValue(record[fieldDefinition.key]);
     const createdOptionValues = Array.isArray(record.selection_options) ? record.selection_options : [];
     const optionValues = mergeUniqueValues([...createdOptionValues, ...Object.keys(params)]);
 
-    const ruleText = document.createElement("p");
-    ruleText.className = "rule-text-block";
-    ruleText.textContent = buildSelectionDefaultsText(optionValues, params);
+    const ruleText = element("p", "rule-text-block", buildSelectionDefaultsText(optionValues, params));
     container.append(ruleText);
 
-    const controls = document.createElement("div");
-    controls.className = "rule-builder-grid";
+    const controls = element("div", "rule-builder-grid");
 
     const optionSelect = createRuleSelect("Option aus diesem Paket", "Auswahloption einfügen", "", (select) => {
-      mergeUniqueValues(createdOptionValues).forEach((optionValue) => {
-        const option = document.createElement("option");
-        option.value = optionValue;
-        option.textContent = optionValue;
-        select.append(option);
-      });
+      appendOptions(select, mergeUniqueValues(createdOptionValues), (value) => value);
     });
     optionSelect.input.disabled = createdOptionValues.length === 0;
 
@@ -1854,35 +1501,31 @@ export function mountApp({ store }) {
     return container;
   }
 
-  function createDescriptorNumberInput(labelText, currentValue, placeholder) {
-    const wrapper = document.createElement("label");
-    wrapper.className = "rule-control";
-    const text = document.createElement("span");
-    text.textContent = labelText;
+  function ruleControl(label, input) {
+    const wrapper = element("label", "rule-control");
+    wrapper.append(element("span", null, label), input);
+    return { wrapper, input };
+  }
+
+  function createDescriptorNumberInput(label, value, placeholder) {
     const input = document.createElement("input");
     input.type = "number";
     input.step = "any";
     input.placeholder = placeholder;
-    input.value = currentValue === undefined || currentValue === null ? "" : String(currentValue);
-    wrapper.append(text, input);
-    return { wrapper, input };
+    input.value = value ?? "";
+    return ruleControl(label, input);
   }
 
-  function createRuleTextArea(labelText, currentValue, placeholder) {
-    const wrapper = document.createElement("label");
-    wrapper.className = "rule-control";
-    const text = document.createElement("span");
-    text.textContent = labelText;
+  function createRuleTextArea(label, value, placeholder) {
     const input = document.createElement("textarea");
-    input.value = currentValue;
+    input.value = value;
     input.placeholder = placeholder;
     input.rows = 4;
-    wrapper.append(text, input);
-    return { wrapper, input };
+    return ruleControl(label, input);
   }
 
   function getObjectFieldValue(value) {
-    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    return isObject(value) ? value : {};
   }
 
   function mergeUniqueValues(values) {
@@ -1964,60 +1607,28 @@ export function mountApp({ store }) {
     return { name, weight };
   }
 
-  function createRuleSelect(labelText, placeholderText, currentValue, appendOptions) {
-    const wrapper = document.createElement("label");
-    wrapper.className = "rule-control";
-    const text = document.createElement("span");
-    text.textContent = labelText;
-    const input = document.createElement("select");
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = placeholderText;
-    input.append(placeholder);
-    appendOptions(input);
+  function createRuleSelect(label, placeholder, currentValue, populate) {
+    const input = createSelect(placeholder);
+    populate(input);
     input.value = currentValue || "";
-    wrapper.append(text, input);
-    return { wrapper, input };
+    return ruleControl(label, input);
   }
 
   function createRuleMultiReferenceSelect(labelText, placeholderText, currentValues, sourceModule, onChange) {
-    const wrapper = document.createElement("div");
-    wrapper.className = "rule-control";
-    const text = document.createElement("span");
-    text.textContent = labelText;
-    const chipList = document.createElement("div");
-    chipList.className = "tag-chip-list";
-    const input = document.createElement("select");
-    const values = mergeUniqueValues(currentValues);
+    const wrapper = element("div", "rule-control");
+    const text = element("span", null, labelText);
+    const chipList = element("div", "tag-chip-list");
+    const input = createSelect(placeholderText);
+    let values = mergeUniqueValues(currentValues);
 
-    const renderChips = () => {
-      chipList.replaceChildren();
-      if (!values.length) {
-        const empty = document.createElement("p");
-        empty.className = "reference-empty";
-        empty.textContent = "Noch kein Auswahlwert eingetragen.";
-        chipList.append(empty);
-        return;
-      }
-      values.forEach((value) => {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "tag-chip";
-        chip.textContent = `${displayNameFor(sourceModule, value) || value} x`;
-        chip.title = `${value} entfernen`;
-        chip.addEventListener("click", () => {
-          values.splice(0, values.length, ...values.filter((candidate) => candidate !== value));
-          renderChips();
-          onChange();
-        });
-        chipList.append(chip);
+    function renderChips() {
+      renderTagChips(chipList, values, sourceModule, "Noch kein Auswahlwert eingetragen.", (remaining) => {
+        values = remaining;
+        renderChips();
+        onChange();
       });
-    };
+    }
 
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = placeholderText;
-    input.append(placeholder);
     appendReferenceOptions(input, sourceModule);
     input.addEventListener("change", () => {
       const nextValue = input.value;
@@ -2039,17 +1650,12 @@ export function mountApp({ store }) {
     };
   }
 
-  function createRuleTextInput(labelText, currentValue) {
-    const wrapper = document.createElement("label");
-    wrapper.className = "rule-control";
-    const text = document.createElement("span");
-    text.textContent = labelText;
+  function createRuleTextInput(label, value) {
     const input = document.createElement("input");
     input.type = "text";
-    input.value = currentValue;
+    input.value = value;
     input.placeholder = "z.B. 10 oder klein, mittel, groß";
-    wrapper.append(text, input);
-    return { wrapper, input };
+    return ruleControl(label, input);
   }
 
   function getFirstConditionClause(query) {
@@ -2062,7 +1668,7 @@ export function mountApp({ store }) {
     const condition = query?.condition && typeof query.condition === "object" ? query.condition : {};
     const requirements = Array.isArray(condition.then_requires) ? condition.then_requires : [];
     const requirement = requirements[0] && typeof requirements[0] === "object" ? requirements[0] : {};
-    const legacyKind = REQUIREMENT_KIND_OPTIONS.find((kind) => requirement[kind]);
+    const legacyKind = Object.keys(REQUIREMENT_KIND_LABELS).find((kind) => requirement[kind]);
     return {
       kind: requirement.kind || legacyKind || "classification",
       name: requirement.name || (legacyKind ? requirement[legacyKind] : "") || "",
@@ -2181,44 +1787,19 @@ export function mountApp({ store }) {
   }
 
   function createReferenceTagsInput(fieldDefinition, record, recordIndex) {
-    const container = document.createElement("div");
-    container.className = "reference-picker";
+    const container = element("div", "reference-picker");
     const storedValues = Array.isArray(record[fieldDefinition.key]) ? record[fieldDefinition.key] : [];
-    const allSourceRecords = (store.getState().records?.[fieldDefinition.sourceModule] || []).filter((sourceRecord) =>
-      String(sourceRecord?.name || "").trim(),
+    const sourceRecords = getSourceRecords(fieldDefinition.sourceModule).filter(
+      (source) => !fieldDefinition.matchField || source[fieldDefinition.matchField] === record.name,
     );
-    const matchingSourceRecords = fieldDefinition.matchField
-      ? allSourceRecords.filter((sourceRecord) => sourceRecord[fieldDefinition.matchField] === record.name)
-      : allSourceRecords;
-    const selectedValues = fieldDefinition.computed
-      ? matchingSourceRecords.map((sourceRecord) => sourceRecord.name)
-      : storedValues;
-    const sourceRecords = fieldDefinition.computed
-      ? matchingSourceRecords
-      : matchingSourceRecords.filter(
-          (sourceRecord) => !fieldDefinition.matchField || selectedValues.includes(sourceRecord.name) || sourceRecord[fieldDefinition.matchField] === record.name,
-        );
+    const selectedValues = fieldDefinition.computed ? sourceRecords.map((source) => source.name) : storedValues;
 
     let select = null;
     if (!fieldDefinition.computed) {
-      select = document.createElement("select");
-      const placeholder = document.createElement("option");
-      placeholder.value = "";
-      placeholder.textContent = fieldDefinition.placeholder || "Eintrag auswählen";
-      select.append(placeholder);
-
-      sourceRecords
-        .filter((sourceRecord) => !selectedValues.includes(sourceRecord.name))
-        .forEach((sourceRecord) => {
-          const option = document.createElement("option");
-          option.value = sourceRecord.name;
-          option.textContent =
-            sourceRecord.name_de && sourceRecord.name_de !== sourceRecord.name
-              ? `${sourceRecord.name_de} (${sourceRecord.name})`
-              : sourceRecord.name;
-          select.append(option);
-        });
-
+      select = createSelect(fieldDefinition.placeholder || "Eintrag auswählen");
+      for (const source of sourceRecords) {
+        if (!selectedValues.includes(source.name)) select.append(new Option(recordDisplayName(source), source.name));
+      }
       select.disabled = sourceRecords.length === 0 || sourceRecords.length === selectedValues.length;
       select.addEventListener("change", (event) => {
         const nextValue = event.target.value;
@@ -2229,11 +1810,9 @@ export function mountApp({ store }) {
       });
     }
 
-    const chipList = document.createElement("div");
-    chipList.className = "reference-chip-list";
+    const chipList = element("div", "reference-chip-list");
     if (!selectedValues.length) {
-      const empty = document.createElement("p");
-      empty.className = "reference-empty";
+      const empty = element("p", "reference-empty");
       empty.textContent = fieldDefinition.computed
         ? "Keine passenden Validatoren vorhanden."
         : sourceRecords.length
@@ -2272,8 +1851,8 @@ export function mountApp({ store }) {
     return container;
   }
 
-  function renderPreview(state, previewGroups = buildPreviewGroups(state)) {
-    const fileEntries = buildSerializedFiles(state);
+  function renderPreview(state) {
+    const fileEntries = buildSerializedFileMap(state);
     const filePaths = Object.keys(fileEntries);
     if (!filePaths.includes(activeFilePath)) {
       activeFilePath = "config.yaml";
@@ -2296,68 +1875,28 @@ export function mountApp({ store }) {
   }
 
   function buildFileTreeNodes(state) {
-    const nodes = [
-      createTreeButton("config.yaml", "Basis", () => selectPreviewFile("config.yaml", "root"), {
-        active: activeFilePath === "config.yaml",
-      }),
-    ];
+    function fileButton(label, meta, path, key, id) {
+      return createTreeButton(label, meta, () => selectPreviewFile(path, key, id), { active: activeFilePath === path });
+    }
+    const nodes = [fileButton("config.yaml", "Basis", "config.yaml")];
     if (isPackageKind(state.bundle.package_kind)) {
-      nodes.push(
-        createTreeButton(PACKAGE_MANIFEST_PATH, "Paketmanifest", () => selectPreviewFile(PACKAGE_MANIFEST_PATH, "root"), {
-          active: activeFilePath === PACKAGE_MANIFEST_PATH,
-        }),
-      );
+      nodes.push(fileButton(PACKAGE_MANIFEST_PATH, "Paketmanifest", PACKAGE_MANIFEST_PATH));
     }
 
-    getPreviewModuleKeys(state).forEach((moduleKey) => {
-      const moduleDefinition = MODULE_MAP[moduleKey];
-      const documents = state.documents?.[moduleKey]?.length
-        ? state.documents[moduleKey]
-        : [{ id: `${moduleKey}-fallback`, name: "custom.yaml" }];
-      const moduleChildren = [
-        createTreeButton("config.yaml", "Modul", () => selectPreviewFile(`${moduleKey}/config.yaml`, moduleKey), {
-          active: activeFilePath === `${moduleKey}/config.yaml`,
-        }),
-      ];
-
-      documents.forEach((document) => {
-        const documentPath = `${moduleKey}/data/${document.name}`;
-        const recordNodes = (state.records?.[moduleKey] || [])
-          .map((record, recordIndex) => ({ record, recordIndex }))
-          .filter(({ record }) => record._documentId === document.id)
-          .map(({ record, recordIndex }) =>
-            createTreeButton(recordDisplayName(record) || record.name || "Unbenannter Eintrag", "Konzept", () => focusRecord(moduleKey, recordIndex), {
-              compact: true,
-            }),
-          );
-
-        moduleChildren.push(
-          createTreeGroup(
-            `${moduleKey}:${document.id}`,
-            document.name,
-            "data/*.yaml",
-            [
-              createTreeButton(document.name, documentPath, () => selectPreviewFile(documentPath, moduleKey, document.id), {
-                active: activeFilePath === documentPath,
-              }),
-              ...recordNodes,
-            ],
-            activeFilePath === documentPath,
-          ),
-        );
-      });
-
-      nodes.push(
-        createTreeGroup(
-          moduleKey,
-          moduleDefinition.label,
-          CONCEPT_MODULE_TIER[moduleKey] || moduleDefinition.key,
-          moduleChildren,
-          activePreviewGroupKey === moduleKey,
-        ),
-      );
-    });
-
+    for (const key of getPreviewModuleKeys(state)) {
+      const files = [fileButton("config.yaml", "Modul", `${key}/config.yaml`, key)];
+      for (const { id, name } of moduleDocuments(state, key)) {
+        const path = `${key}/data/${name}`;
+        const children = [fileButton(name, path, path, key, id)];
+        (state.records?.[key] || []).forEach((record, index) => {
+          if (record._documentId !== id) return;
+          const title = recordDisplayName(record) || record.name || "Unbenannter Eintrag";
+          children.push(createTreeButton(title, "Konzept", () => focusRecord(key, index), { compact: true }));
+        });
+        files.push(createTreeGroup(`${key}:${id}`, name, "data/*.yaml", children, activeFilePath === path));
+      }
+      nodes.push(createTreeGroup(key, MODULE_MAP[key].label, CONCEPT_MODULE_TIER[key] || key, files, activePreviewGroupKey === key));
+    }
     return nodes;
   }
 
@@ -2370,8 +1909,7 @@ export function mountApp({ store }) {
   }
 
   function createTreeGroup(nodeKey, label, meta, children, defaultOpen = false) {
-    const details = document.createElement("details");
-    details.className = "tree-group";
+    const details = element("details", "tree-group");
     details.open = expandedTreeNodes.has(nodeKey) || defaultOpen;
     details.addEventListener("toggle", () => {
       if (details.open) {
@@ -2381,26 +1919,19 @@ export function mountApp({ store }) {
       }
     });
 
-    const summary = document.createElement("summary");
-    summary.className = "tree-summary";
-    summary.innerHTML = "<span></span><small></small>";
-    summary.querySelector("span").textContent = label;
-    summary.querySelector("small").textContent = meta;
+    const summary = element("summary", "tree-summary");
+    summary.append(element("span", null, label), element("small", null, meta));
     details.append(summary, ...children);
     return details;
   }
 
   function createTreeButton(label, meta, onClick, options = {}) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `tree-button${options.active ? " active" : ""}${options.compact ? " compact" : ""}${options.missing ? " missing" : ""}`;
+    const button = createButton(
+      `tree-button${options.active ? " active" : ""}${options.compact ? " compact" : ""}${options.missing ? " missing" : ""}`,
+      "", onClick,
+    );
     button.disabled = options.disabled === true;
-    button.innerHTML = "<span></span><small></small>";
-    button.querySelector("span").textContent = label;
-    button.querySelector("small").textContent = meta;
-    if (onClick) {
-      button.addEventListener("click", onClick);
-    }
+    button.append(element("span", null, label), element("small", null, meta));
     return button;
   }
 
@@ -2420,115 +1951,38 @@ export function mountApp({ store }) {
   }
 
   function buildConceptHierarchyNodes(state) {
-    const examinationNodes = (state.records.lx_examinations || []).map((record, recordIndex) =>
-      createConceptBranch(state, "lx_examinations", record, recordIndex, buildExaminationConceptChildren(state, record)),
+    const roots = state.records.lx_examinations?.length ? ["lx_examinations"] : ["lx_findings", "lx_interventions"];
+    const nodes = roots.flatMap((key) =>
+      (state.records[key] || []).map((record, index) => createConceptBranch(state, key, record, index)),
     );
-
-    if (examinationNodes.length) {
-      return examinationNodes;
-    }
-
-    const fallbackNodes = [
-      ...(state.records.lx_findings || []).map((record, recordIndex) =>
-        createConceptBranch(state, "lx_findings", record, recordIndex, buildFindingConceptChildren(state, record)),
-      ),
-      ...(state.records.lx_interventions || []).map((record, recordIndex) =>
-        createConceptBranch(state, "lx_interventions", record, recordIndex, buildInterventionConceptChildren(state, record)),
-      ),
+    return nodes.length ? nodes : [
+      createTreeButton("Keine Konzepte", "Noch keine Untersuchungen oder Befunde vorhanden.", null, { disabled: true, missing: true }),
     ];
-
-    return fallbackNodes.length
-      ? fallbackNodes
-      : [createTreeButton("Keine Konzepte", "Noch keine Untersuchungen oder Befunde vorhanden.", null, { disabled: true, missing: true })];
   }
 
-  function createConceptBranch(state, moduleKey, record, recordIndex, children = []) {
-    const wrapper = document.createElement("div");
-    wrapper.className = "concept-branch";
-    wrapper.append(
-      createTreeButton(recordDisplayName(record) || record.name || "Unbenannter Eintrag", CONCEPT_MODULE_TIER[moduleKey] || MODULE_MAP[moduleKey]?.label || moduleKey, () =>
-        focusRecord(moduleKey, recordIndex),
-      ),
+  function createConceptBranch(state, moduleKey, record, recordIndex) {
+    const wrapper = element("div", "concept-branch");
+    wrapper.append(createTreeButton(
+      recordDisplayName(record) || record.name || "Unbenannter Eintrag",
+      CONCEPT_MODULE_TIER[moduleKey],
+      () => focusRecord(moduleKey, recordIndex),
+    ));
+    const children = (CONCEPT_CHILDREN[moduleKey] || []).flatMap(([field, target]) =>
+      listValue(record[field]).map((name) => {
+        const records = state.records[target] || [];
+        const index = records.findIndex((entry) => entry.name === name);
+        if (index !== -1) return createConceptBranch(state, target, records[index], index);
+        return createTreeButton(name, `${CONCEPT_MODULE_TIER[target]} fehlt`, null, {
+          disabled: true, missing: true, compact: true,
+        });
+      }),
     );
     if (children.length) {
-      const childList = document.createElement("div");
-      childList.className = "tree-children";
+      const childList = element("div", "tree-children");
       childList.append(...children);
       wrapper.append(childList);
     }
     return wrapper;
-  }
-
-  function createConceptReference(state, moduleKey, name, childrenBuilder) {
-    const ref = findRecordReference(state, moduleKey, name);
-    if (!ref) {
-      return createTreeButton(name, `${CONCEPT_MODULE_TIER[moduleKey] || MODULE_MAP[moduleKey]?.label || moduleKey} fehlt`, null, {
-        disabled: true,
-        missing: true,
-        compact: true,
-      });
-    }
-    return createConceptBranch(state, moduleKey, ref.record, ref.recordIndex, childrenBuilder ? childrenBuilder(ref.record) : []);
-  }
-
-  function findRecordReference(state, moduleKey, name) {
-    const recordIndex = (state.records?.[moduleKey] || []).findIndex((record) => record.name === name);
-    if (recordIndex === -1) {
-      return null;
-    }
-    return { record: state.records[moduleKey][recordIndex], recordIndex };
-  }
-
-  function buildExaminationConceptChildren(state, examination) {
-    return [
-      ...listRecordValues(examination, "findings").map((name) =>
-        createConceptReference(state, "lx_findings", name, (record) => buildFindingConceptChildren(state, record)),
-      ),
-      ...listRecordValues(examination, "interventions").map((name) =>
-        createConceptReference(state, "lx_interventions", name, (record) => buildInterventionConceptChildren(state, record)),
-      ),
-    ];
-  }
-
-  function buildFindingConceptChildren(state, finding) {
-    return [
-      ...listRecordValues(finding, "interventions").map((name) =>
-        createConceptReference(state, "lx_interventions", name, (record) => buildInterventionConceptChildren(state, record)),
-      ),
-      ...listRecordValues(finding, "classifications").map((name) =>
-        createConceptReference(state, "lx_classifications", name, (record) => buildClassificationConceptChildren(state, record)),
-      ),
-    ];
-  }
-
-  function buildInterventionConceptChildren(state, intervention) {
-    return listRecordValues(intervention, "classifications").map((name) =>
-      createConceptReference(state, "lx_classifications", name, (record) => buildClassificationConceptChildren(state, record)),
-    );
-  }
-
-  function buildClassificationConceptChildren(state, classification) {
-    return listRecordValues(classification, "classification_choices").map((name) =>
-      createConceptReference(state, "lx_classification_choices", name, (record) => buildChoiceConceptChildren(state, record)),
-    );
-  }
-
-  function buildChoiceConceptChildren(state, choice) {
-    return listRecordValues(choice, "classification_choice_descriptors").map((name) =>
-      createConceptReference(state, "lx_descriptors", name, (record) => buildDescriptorConceptChildren(state, record)),
-    );
-  }
-
-  function buildDescriptorConceptChildren(state, descriptor) {
-    return listRecordValues(descriptor, "unit").map((name) => createConceptReference(state, "lx_units", name));
-  }
-
-  function listRecordValues(record, key) {
-    const value = record?.[key];
-    if (Array.isArray(value)) {
-      return value.filter(Boolean);
-    }
-    return value ? [value] : [];
   }
 
   function renderLintPanel() {
@@ -2558,58 +2012,26 @@ export function mountApp({ store }) {
     mergePanel.hidden = false;
     mergePanel.innerHTML = "";
 
-    const header = document.createElement("div");
-    header.className = "merge-header";
+    const header = element("div", "merge-header");
     const headerCopy = document.createElement("div");
-    const kicker = document.createElement("p");
-    kicker.className = "section-kicker";
-    kicker.textContent = "Zusammenführen";
-    const title = document.createElement("h2");
-    title.textContent = "Unterschiede prüfen";
-    const summary = document.createElement("p");
-    summary.className = "muted";
+    const kicker = element("p", "section-kicker", "Zusammenführen");
+    const title = element("h2", null, "Unterschiede prüfen");
+    const summary = element("p", "muted");
     summary.textContent = `${pendingMergePlan.additions.length} neue Einträge werden automatisch übernommen. ${pendingMergePlan.conflicts.length} Einträge brauchen eine Entscheidung.`;
     headerCopy.append(kicker, title, summary);
 
-    const actions = document.createElement("div");
-    actions.className = "merge-actions";
-    const keepCurrentButton = document.createElement("button");
-    keepCurrentButton.type = "button";
-    keepCurrentButton.className = "ghost-button";
-    keepCurrentButton.textContent = "Alle aktuellen behalten";
-    keepCurrentButton.addEventListener("click", () => {
-      mergeChoices = Object.fromEntries(pendingMergePlan.conflicts.map((conflict) => [conflict.id, "current"]));
-      renderMergePanel();
-    });
-
-    const useIncomingButton = document.createElement("button");
-    useIncomingButton.type = "button";
-    useIncomingButton.className = "secondary-button";
-    useIncomingButton.textContent = "Alle importierten übernehmen";
-    useIncomingButton.addEventListener("click", () => {
-      mergeChoices = Object.fromEntries(pendingMergePlan.conflicts.map((conflict) => [conflict.id, "incoming"]));
-      renderMergePanel();
-    });
-
-    const applyButton = document.createElement("button");
-    applyButton.type = "button";
-    applyButton.className = "primary-button";
-    applyButton.textContent = "Zusammenführen";
-    applyButton.addEventListener("click", applyPendingMerge);
-
-    const cancelButton = document.createElement("button");
-    cancelButton.type = "button";
-    cancelButton.className = "ghost-button";
-    cancelButton.textContent = "Abbrechen";
-    cancelButton.addEventListener("click", cancelPendingMerge);
-
-    actions.append(keepCurrentButton, useIncomingButton, applyButton, cancelButton);
+    const actions = element("div", "merge-actions");
+    actions.append(
+      createButton("ghost-button", "Alle aktuellen behalten", () => chooseAll("current")),
+      createButton("secondary-button", "Alle importierten übernehmen", () => chooseAll("incoming")),
+      createButton("primary-button", "Zusammenführen", applyPendingMerge),
+      createButton("ghost-button", "Abbrechen", () => cancelPendingMerge("Zusammenführung abgebrochen.")),
+    );
     header.append(headerCopy, actions);
     mergePanel.append(header);
 
     if (pendingMergePlan.additions.length) {
-      const additions = document.createElement("p");
-      additions.className = "merge-additions";
+      const additions = element("p", "merge-additions");
       additions.textContent = `Neue Einträge: ${pendingMergePlan.additions
         .slice(0, 8)
         .map((addition) => `${MODULE_MAP[addition.moduleKey].label}: ${addition.recordName}`)
@@ -2617,8 +2039,7 @@ export function mountApp({ store }) {
       mergePanel.append(additions);
     }
 
-    const list = document.createElement("div");
-    list.className = "merge-conflict-list";
+    const list = element("div", "merge-conflict-list");
     pendingMergePlan.conflicts.forEach((conflict) => {
       list.append(renderMergeConflict(conflict));
     });
@@ -2626,21 +2047,15 @@ export function mountApp({ store }) {
   }
 
   function renderMergeConflict(conflict) {
-    const card = document.createElement("article");
-    card.className = "merge-conflict-card";
+    const card = element("article", "merge-conflict-card");
 
-    const header = document.createElement("div");
-    header.className = "merge-conflict-header";
+    const header = element("div", "merge-conflict-header");
     const titleBlock = document.createElement("div");
-    const kicker = document.createElement("p");
-    kicker.className = "record-kicker";
-    kicker.textContent = MODULE_MAP[conflict.moduleKey].label;
-    const title = document.createElement("h3");
-    title.textContent = conflict.recordName;
+    const kicker = element("p", "record-kicker", MODULE_MAP[conflict.moduleKey].label);
+    const title = element("h3", null, conflict.recordName);
     titleBlock.append(kicker, title);
 
-    const choiceGroup = document.createElement("div");
-    choiceGroup.className = "merge-choice-group";
+    const choiceGroup = element("div", "merge-choice-group");
     choiceGroup.append(
       createMergeChoiceButton(conflict, "current", "Aktuelle Version behalten"),
       createMergeChoiceButton(conflict, "incoming", "Importierte Version übernehmen"),
@@ -2649,27 +2064,18 @@ export function mountApp({ store }) {
     header.append(titleBlock, choiceGroup);
     card.append(header);
 
-    const fields = document.createElement("div");
-    fields.className = "merge-field-list";
+    const fields = element("div", "merge-field-list");
     conflict.differences.forEach((difference) => {
-      const row = document.createElement("div");
-      row.className = "merge-field-row";
+      const row = element("div", "merge-field-row");
 
-      const label = document.createElement("p");
-      label.className = "merge-field-label";
-      label.textContent = difference.label;
+      const label = element("p", "merge-field-label", difference.label);
 
-      const currentValue = document.createElement("div");
-      currentValue.className = "merge-field-value";
-      currentValue.innerHTML = `<strong>Aktuell</strong><span></span>`;
-      currentValue.querySelector("span").textContent = formatMergeValue(difference.currentValue);
-
-      const incomingValue = document.createElement("div");
-      incomingValue.className = "merge-field-value";
-      incomingValue.innerHTML = `<strong>Importiert</strong><span></span>`;
-      incomingValue.querySelector("span").textContent = formatMergeValue(difference.incomingValue);
-
-      row.append(label, currentValue, incomingValue);
+      row.append(label);
+      for (const [title, value] of [["Aktuell", difference.currentValue], ["Importiert", difference.incomingValue]]) {
+        const cell = element("div", "merge-field-value");
+        cell.append(element("strong", null, title), element("span", null, formatMergeValue(value)));
+        row.append(cell);
+      }
       fields.append(row);
     });
 
@@ -2678,31 +2084,16 @@ export function mountApp({ store }) {
   }
 
   function createMergeChoiceButton(conflict, choice, label) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `tab-button${mergeChoices[conflict.id] === choice ? " active" : ""}`;
-    button.textContent = label;
-    button.addEventListener("click", () => {
+    return createButton(`tab-button${mergeChoices[conflict.id] === choice ? " active" : ""}`, label, () => {
       mergeChoices[conflict.id] = choice;
       renderMergePanel();
     });
-    return button;
   }
-}
-
-function buildSerializedFiles(state) {
-  return buildSerializedFileMap(state);
 }
 
 function showToast(message) {
-  const currentToast = document.querySelector(".toast");
-  if (currentToast) {
-    currentToast.remove();
-  }
-
-  const toast = document.createElement("div");
-  toast.className = "toast";
-  toast.textContent = message;
+  document.querySelector(".toast")?.remove();
+  const toast = element("div", "toast", message);
   document.body.append(toast);
 
   window.setTimeout(() => {

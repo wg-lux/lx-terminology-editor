@@ -1,16 +1,9 @@
 import { exportPackage } from "./package-api.js";
 import { parse } from "../vendor/yaml/index.js";
-import { MODULE_MAP, normalizeSelectedModules } from "../models/module-definitions.js";
+import { getGeneratedReportSectionName, listValue } from "../models/config-loader.js";
+import { MODULE_MAP, normalizeSelectedModules, REPORT_TEMPLATE_VALIDATOR_FIELDS } from "../models/module-definitions.js";
 import { PACKAGE_MANIFEST_PATH, readImportedPackageKind } from "../models/package-kinds.js";
-import { normalizeDocumentName } from "../models/validator.js";
-
-const REPORT_TEMPLATE_VALIDATOR_FIELDS = [
-  "examination_validators",
-  "findings_validators",
-  "classification_validators",
-  "intervention_validators",
-  "unit_validators",
-];
+import { bundleTextFields, isObject, normalizeDocumentName } from "../models/validator.js";
 
 function getZipRuntime() {
   const zipRuntime = globalThis.JSZip;
@@ -22,28 +15,6 @@ function getZipRuntime() {
 
 function createDocumentId(moduleKey, index) {
   return `${moduleKey}-import-${index + 1}`;
-}
-
-function normalizeIdentity(value, fallback) {
-  return (
-    String(value || "")
-      .trim()
-      .normalize("NFKD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/[^a-z0-9._-]+/gi, "_")
-      .replace(/^[_-]+|[_-]+$/g, "") || fallback
-  );
-}
-
-function listValue(value) {
-  if (!value) {
-    return [];
-  }
-  return Array.isArray(value) ? value.filter(Boolean) : [value].filter(Boolean);
-}
-
-function getGeneratedReportSectionName(reportTemplate) {
-  return `${normalizeIdentity(reportTemplate?.name, "bericht")}_befunde`;
 }
 
 function findingNameFromReportSectionEntry(entry) {
@@ -66,12 +37,10 @@ function hydrateReportTemplateFindings(state) {
   const sectionsByName = new Map(reportSections.map((section) => [section.name, section]));
   reportTemplates.forEach((template) => {
     const generatedSectionName = getGeneratedReportSectionName(template);
-    const sectionNames = listValue(template.report_sections).filter((sectionName) => sectionName === generatedSectionName);
-    const reportFindings = sectionNames.flatMap((sectionName) =>
-      listValue(sectionsByName.get(sectionName)?.findings)
-        .map(findingNameFromReportSectionEntry)
-        .filter(Boolean),
-    );
+    if (!listValue(template.report_sections).includes(generatedSectionName)) return;
+    const reportFindings = listValue(sectionsByName.get(generatedSectionName)?.findings)
+      .map(findingNameFromReportSectionEntry)
+      .filter(Boolean);
     if (reportFindings.length) {
       template.report_findings = [...new Set([...(template.report_findings || []), ...reportFindings])];
     }
@@ -79,15 +48,8 @@ function hydrateReportTemplateFindings(state) {
 }
 
 function expandReportTemplateEditorFields(moduleKey, record) {
-  if (moduleKey !== "lx_report_templates") {
-    return record;
-  }
-
-  const validators =
-    record.validators && typeof record.validators === "object" && !Array.isArray(record.validators) ? record.validators : null;
-  if (!validators) {
-    return record;
-  }
+  const validators = record.validators;
+  if (moduleKey !== "lx_report_templates" || !isObject(validators)) return record;
 
   const expandedRecord = { ...record };
   REPORT_TEMPLATE_VALIDATOR_FIELDS.forEach((fieldName) => {
@@ -131,8 +93,8 @@ export async function importBundleZip(file) {
     throw new Error("Die ZIP-Datei enthält keine Basis-config.yaml.");
   }
 
-  const rootConfig = parseYamlFile(decodeYamlFile(normalizedFileMap["config.yaml"], "config.yaml"), "config.yaml");
-  if (!rootConfig || typeof rootConfig !== "object" || Array.isArray(rootConfig)) {
+  const rootConfig = parseYamlFile(normalizedFileMap["config.yaml"], "config.yaml");
+  if (!isObject(rootConfig)) {
     throw new Error("Die Basis-config.yaml muss ein YAML-Objekt sein.");
   }
   assertNoEditableRootData(rootConfig);
@@ -154,14 +116,7 @@ export async function importBundleZip(file) {
 
   const state = {
     bundle: {
-      name: typeof rootConfig?.name === "string" ? rootConfig.name : "",
-      description: typeof rootConfig?.description === "string" ? rootConfig.description : "",
-      version: typeof rootConfig?.version === "string" ? rootConfig.version : "",
-      author:
-        typeof rootConfig?.author === "string"
-          ? rootConfig.author
-          : "",
-      medical_field: typeof rootConfig?.medical_field === "string" ? rootConfig.medical_field : "",
+      ...bundleTextFields(rootConfig),
       // Legacy ZIPs without a declared kind stay unclassified until the user chooses one.
       package_kind: packageKind,
       modules: moduleKeys,
@@ -188,8 +143,8 @@ export async function importBundleZip(file) {
     if (!configBytes) {
       throw new Error(`Das ausgewählte Modul '${moduleKey}' enthält keine config.yaml.`);
     }
-    const moduleConfig = parseYamlFile(decodeYamlFile(configBytes, configPath), configPath);
-    if (!moduleConfig || typeof moduleConfig !== "object" || Array.isArray(moduleConfig)) {
+    const moduleConfig = parseYamlFile(configBytes, configPath);
+    if (!isObject(moduleConfig)) {
       throw new Error(`${configPath} muss ein YAML-Objekt sein.`);
     }
     if (moduleConfig.name !== moduleKey) {
@@ -213,13 +168,13 @@ export async function importBundleZip(file) {
       const documentId = createDocumentId(moduleKey, index);
       state.documents[moduleKey].push({ id: documentId, name: normalizedName });
 
-      const parsedEntries = parseYamlFile(decodeYamlFile(normalizedFileMap[path], path), path);
+      const parsedEntries = parseYamlFile(normalizedFileMap[path], path);
       if (!Array.isArray(parsedEntries)) {
         throw new Error(`${path} muss eine YAML-Liste sein.`);
       }
 
       parsedEntries.forEach((entry, recordIndex) => {
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        if (!isObject(entry)) {
           throw new Error(`${path} enthält einen ungültigen Eintrag an Position ${recordIndex + 1}.`);
         }
 
@@ -250,12 +205,10 @@ export async function importBundleZip(file) {
 
 function assertNoEditableRootData(rootConfig) {
   const data = rootConfig.data;
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
+  if (!isObject(data)) {
     return;
   }
-  const configuredFiles = Array.isArray(data.files) ? data.files.filter(Boolean) : [];
-  const configuredDirs = Array.isArray(data.dirs) ? data.dirs.filter(Boolean) : [];
-  if (configuredFiles.length || configuredDirs.length) {
+  if ([data.files, data.dirs].some((entries) => Array.isArray(entries) && entries.some(Boolean))) {
     throw new Error(
       "Dieses Paket speichert Datensätze direkt im Root-Modul. Dieses Layout kann der Editor nicht verlustfrei bearbeiten.",
     );
@@ -281,7 +234,6 @@ function discoverEditableDataPaths(moduleKey, moduleConfig, fileMap) {
     throw new Error(`${moduleKey}/config.yaml muss unter 'data' das editierbare Verzeichnis ./data konfigurieren.`);
   }
 
-  const paths = new Set();
   const configuredFiles = Array.isArray(data.files) ? data.files : [];
   if (configuredFiles.length) {
     throw new Error(
@@ -299,10 +251,7 @@ function discoverEditableDataPaths(moduleKey, moduleConfig, fileMap) {
     );
   }
   const prefix = `${moduleKey}/data/`;
-  Object.keys(fileMap)
-    .filter((path) => path.startsWith(prefix) && isYamlPath(path))
-    .forEach((path) => paths.add(path));
-  return [...paths].sort();
+  return Object.keys(fileMap).filter((path) => path.startsWith(prefix) && isYamlPath(path)).sort();
 }
 
 function decodeYamlFile(bytes, path) {
@@ -313,7 +262,8 @@ function decodeYamlFile(bytes, path) {
   }
 }
 
-function parseYamlFile(source, path) {
+function parseYamlFile(bytes, path) {
+  const source = decodeYamlFile(bytes, path);
   try {
     return parse(source);
   } catch (error) {
